@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ level|title }} Status Breakdown</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&display=swap');
+        :root {
+            --bg: #f3f7fd;
+            --card: #ffffff;
+            --line: #d8e2ef;
+            --text: #10243b;
+            --muted: #5e7189;
+            --brand: #0f4c75;
+            --warn: #f59e0b;
+            --crit: #dc2626;
+            --ok: #16a34a;
+        }
+        body { margin: 0; font-family: 'Space Grotesk', sans-serif; background: var(--bg); color: var(--text); }
+        .header { background: linear-gradient(120deg, #0f4c75, #168f88); color: #fff; padding: 18px 24px; }
+        .header h1 { margin: 0; font-size: 22px; }
+        .header p { margin: 4px 0 0; font-size: 12px; opacity: 0.92; }
+        .wrap { max-width: 1400px; margin: 16px auto; padding: 0 12px 20px; }
+        .toolbar {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            padding: 10px 12px;
+            margin-bottom: 12px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .toolbar .links a { margin-right: 10px; color: var(--brand); text-decoration: none; font-weight: 700; }
+        .toolbar .links a:hover { text-decoration: underline; }
+        .badge {
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+        .badge.warning { background: #fef3c7; color: #92400e; }
+        .badge.critical { background: #fee2e2; color: #991b1b; }
+        .badge.healthy { background: #dcfce7; color: #166534; }
+        .panel {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            overflow: auto;
+        }
+        table { width: 100%; border-collapse: collapse; min-width: 1050px; }
+        th, td { padding: 10px; border-bottom: 1px solid var(--line); text-align: left; font-size: 12px; vertical-align: top; }
+        th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.45px; color: var(--muted); background: #f8fbff; }
+        .agent-link { color: var(--brand); text-decoration: none; font-weight: 700; }
+        .agent-link:hover { text-decoration: underline; }
+        .metric { font-weight: 700; }
+        ul { margin: 0; padding-left: 16px; }
+        li { margin: 2px 0; }
+        .empty { padding: 20px; color: var(--muted); }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>{{ level|title }} Agents - Actual Reasons</h1>
+        <p>Time range: last {{ hours }} hour{{ hours|pluralize }}</p>
+    </div>
+    <div class="wrap">
+        <div class="toolbar">
+            <div class="links">
+                <a href="{% url 'dashboard' %}?hours={{ hours }}{% if selected_environment %}&environment={{ selected_environment|urlencode }}{% endif %}{% if selected_os_type %}&os_type={{ selected_os_type|urlencode }}{% endif %}{% if selected_agent_status %}&status={{ selected_agent_status|urlencode }}{% endif %}{% if selected_instance_type %}&instance_type={{ selected_instance_type|urlencode }}{% endif %}">Back to Dashboard</a>
+                <a href="{% url 'status_breakdown' 'warning' %}?hours={{ hours }}{% if selected_environment %}&environment={{ selected_environment|urlencode }}{% endif %}{% if selected_os_type %}&os_type={{ selected_os_type|urlencode }}{% endif %}{% if selected_agent_status %}&agent_status={{ selected_agent_status|urlencode }}{% endif %}{% if selected_instance_type %}&instance_type={{ selected_instance_type|urlencode }}{% endif %}">Warning</a>
+                <a href="{% url 'status_breakdown' 'critical' %}?hours={{ hours }}{% if selected_environment %}&environment={{ selected_environment|urlencode }}{% endif %}{% if selected_os_type %}&os_type={{ selected_os_type|urlencode }}{% endif %}{% if selected_agent_status %}&agent_status={{ selected_agent_status|urlencode }}{% endif %}{% if selected_instance_type %}&instance_type={{ selected_instance_type|urlencode }}{% endif %}">Critical</a>
+                <a href="{% url 'status_breakdown' 'healthy' %}?hours={{ hours }}{% if selected_environment %}&environment={{ selected_environment|urlencode }}{% endif %}{% if selected_os_type %}&os_type={{ selected_os_type|urlencode }}{% endif %}{% if selected_agent_status %}&agent_status={{ selected_agent_status|urlencode }}{% endif %}{% if selected_instance_type %}&instance_type={{ selected_instance_type|urlencode }}{% endif %}">Healthy</a>
+            </div>
+            <span class="badge {{ level }}">{{ level|upper }}: {{ rows|length }} agent{{ rows|length|pluralize }}</span>
+        </div>
+
+        <div class="panel">
+            {% if rows %}
+            <table>
+                <thead>
+                    <tr>
+                        <th>Agent</th>
+                        <th>Sample Time</th>
+                        <th>DB CPU</th>
+                        <th>Host CPU</th>
+                        <th>Memory</th>
+                        <th>Active Sessions</th>
+                        <th>Why {{ level|title }}?</th>
+                        <th>Active Incidents</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}
+                    <tr>
+                        <td><a class="agent-link" href="{% url 'agent_detail' row.agent_name %}?hours={{ hours }}">{{ row.agent_name }}</a></td>
+                        <td>{{ row.timestamp|date:"Y-m-d H:i:s" }}</td>
+                        <td class="metric">{{ row.db_cpu|floatformat:1 }}%</td>
+                        <td class="metric">{{ row.host_cpu|floatformat:1 }}%</td>
+                        <td class="metric">{{ row.host_memory|floatformat:1 }}%</td>
+                        <td class="metric">{{ row.active_sessions }}</td>
+                        <td>
+                            {% if row.reasons %}
+                            <ul>
+                                {% for reason in row.reasons %}
+                                <li>
+                                    <a class="agent-link" href="{% url 'agent_time_drilldown' row.agent_name %}?metric={{ reason.metric|urlencode }}&at={{ row.timestamp|date:'c'|urlencode }}&metric_id={{ row.metric_id }}">
+                                        {{ reason.text }}
+                                    </a>
+                                </li>
+                                {% endfor %}
+                            </ul>
+                            {% else %}
+                            <span>-</span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if row.incidents %}
+                            <ul>
+                                {% for inc in row.incidents %}
+                                <li>[{{ inc.severity }}] {{ inc.title }}</li>
+                                {% endfor %}
+                            </ul>
+                            {% else %}
+                            <span>-</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% else %}
+            <div class="empty">No {{ level }} agents found for the selected filters/time range.</div>
+            {% endif %}
+        </div>
+    </div>
+</body>
+</html>

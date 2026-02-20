@@ -1,0 +1,6137 @@
+
+
+from rest_framework.decorators import api_view
+from rest_framework.decorators import throttle_classes
+from rest_framework.response import Response
+from django.shortcuts import render, redirect, get_object_or_404
+from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth.decorators import login_required
+from django.views.decorators.http import require_http_methods
+from django.http import HttpResponse
+from django.db.models import Avg, Max, Min, Q, Count, Sum
+from django.db import transaction
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+from django.conf import settings
+from django.core.mail import send_mail
+from .auth_utils import role_required
+from .throttles import AgentIngestThrottle
+from .models import (
+    Agent, AgentHeartbeat, SystemMetric, InstanceMetric, ProcessSample, ServiceStatus,
+    Incident, DowntimeHistory, SLASummary, WebNotification,
+    AgentMetric, WaitEventMetric, SqlPerformanceMetric, WaitSqlSample, OracleDbSnapshot, SqlServerDbSnapshot,
+    RCAReport, CloudAccount, OracleTenancy, OracleCompartment, OracleResource, AwsResource, AzureResource
+)
+from datetime import datetime, date, time, timedelta, timezone as dt_timezone
+from collections import defaultdict
+from io import BytesIO
+from reportlab.lib.pagesizes import letter
+from reportlab.pdfgen import canvas
+from decimal import Decimal
+import csv
+import json
+import os
+import re
+
+
+@api_view(['POST'])
+@throttle_classes([AgentIngestThrottle])
+def receive_agent_data(request):
+    data = request.data
+    required_fields = ['agent_name', 'timestamp', 'active_sessions', 'db_cpu', 
+                      'logical_reads', 'host_cpu', 'host_memory', 'uptime']
+    
+    # Validate required fields
+    missing_fields = [field for field in required_fields if field not in data]
+    if missing_fields:
+        return Response(
+            {"status": "error", "message": f"Missing fields: {missing_fields}"}, 
+            status=400
+        )
+    
+    try:
+        request_token = request.headers.get("X-Agent-Token", "")
+        shared_token = settings.AGENT_SHARED_TOKEN or ""
+        if shared_token and request_token != shared_token:
+            return Response({"status": "error", "message": "Invalid agent token"}, status=401)
+
+        sample_time = parse_datetime(data["timestamp"])
+        if sample_time is None:
+            sample_time = datetime.fromisoformat(data["timestamp"])
+        if timezone.is_naive(sample_time):
+            sample_time = timezone.make_aware(sample_time, dt_timezone.utc)
+        else:
+            sample_time = sample_time.astimezone(dt_timezone.utc)
+        wait_events_data = data.get("wait_events", [])
+        sql_metrics_data = data.get("sql_metrics", [])
+        wait_sql_samples_data = data.get("wait_sql_samples", [])
+        oracle_snapshot_data = data.get("oracle_snapshot", {})
+        sqlserver_snapshot_data = data.get("sqlserver_snapshot", {})
+        process_samples_data = data.get("process_samples", [])
+        service_status_data = data.get("service_status", [])
+        instance_metrics_data = data.get("instance_metrics", [])
+        db_type = str(data.get("db_type", "Oracle"))[:32]
+        if db_type not in ("Oracle", "SQLServer", "MySQL", "PostgreSQL", "Other"):
+            db_type = "Other"
+
+        with transaction.atomic():
+            agent_obj, _ = Agent.objects.get_or_create(
+                agent_name=data["agent_name"],
+                defaults={
+                    "hostname": str(data.get("hostname", data["agent_name"]))[:255],
+                    "ip_address": str(data.get("ip_address", ""))[:64],
+                    "os_type": str(data.get("os_type", ""))[:64],
+                    "agent_version": str(data.get("agent_version", "1.0.0"))[:32],
+                    "environment": str(data.get("environment", "Development"))[:32],
+                    "db_type": db_type,
+                    "last_heartbeat": sample_time,
+                    "last_seen_uptime": int(data["uptime"]),
+                }
+            )
+            agent_obj.hostname = str(data.get("hostname", agent_obj.hostname or data["agent_name"]))[:255]
+            agent_obj.ip_address = str(data.get("ip_address", agent_obj.ip_address))[:64]
+            agent_obj.os_type = str(data.get("os_type", agent_obj.os_type))[:64]
+            agent_obj.agent_version = str(data.get("agent_version", agent_obj.agent_version or "1.0.0"))[:32]
+            agent_obj.db_type = db_type
+            env = str(data.get("environment", agent_obj.environment or "Development"))[:32]
+            if env not in ("Production", "UAT", "Development"):
+                env = "Development"
+            agent_obj.environment = env
+            agent_obj.last_heartbeat = sample_time
+            agent_obj.last_seen_uptime = int(data["uptime"])
+            agent_obj.save()
+
+            if not shared_token and agent_obj.auth_token and request_token and request_token != agent_obj.auth_token:
+                return Response({"status": "error", "message": "Invalid per-agent token"}, status=401)
+            if agent_obj.auth_token and request_token == "":
+                return Response({"status": "error", "message": "Agent token required"}, status=401)
+
+            AgentHeartbeat.objects.create(
+                agent=agent_obj,
+                timestamp=sample_time,
+                uptime=int(data["uptime"]),
+            )
+
+            snapshot = AgentMetric.objects.create(
+                agent_name=data["agent_name"],
+                timestamp=sample_time,
+                active_sessions=int(data["active_sessions"]),
+                db_cpu=float(data["db_cpu"]),
+                logical_reads=int(data["logical_reads"]),
+                host_cpu=float(data["host_cpu"]),
+                host_memory=float(data["host_memory"]),
+                uptime=int(data["uptime"])
+            )
+
+            SystemMetric.objects.create(
+                agent=agent_obj,
+                timestamp=sample_time,
+                cpu_percent=float(data["host_cpu"]),
+                memory_percent=float(data["host_memory"]),
+                logical_reads=int(data["logical_reads"]),
+                disk_used_percent=float(data.get("disk_used_percent") or 0),
+                net_in_bytes=int(data.get("net_in_bytes") or 0),
+                net_out_bytes=int(data.get("net_out_bytes") or 0),
+            )
+
+            if wait_events_data:
+                wait_events = [
+                    WaitEventMetric(
+                        snapshot=snapshot,
+                        agent_name=snapshot.agent_name,
+                        timestamp=sample_time,
+                        event=str(item.get("event", ""))[:256],
+                        wait_class=str(item.get("wait_class", ""))[:64],
+                        total_waits=int(item.get("total_waits") or 0),
+                        time_waited_micro=int(item.get("time_waited_micro") or 0),
+                    )
+                    for item in wait_events_data
+                    if item.get("event")
+                ]
+                if wait_events:
+                    WaitEventMetric.objects.bulk_create(wait_events, batch_size=100)
+
+            if sql_metrics_data:
+                sql_metrics = [
+                    SqlPerformanceMetric(
+                        snapshot=snapshot,
+                        agent_name=snapshot.agent_name,
+                        timestamp=sample_time,
+                        sql_id=str(item.get("sql_id", ""))[:13],
+                        plan_hash_value=item.get("plan_hash_value"),
+                        parsing_schema_name=str(item.get("parsing_schema_name", ""))[:128],
+                        module=str(item.get("module", ""))[:128],
+                        sql_text=str(item.get("sql_text", "")),
+                        executions_delta=int(item.get("executions_delta") or 0),
+                        elapsed_time_delta=int(item.get("elapsed_time_delta") or 0),
+                        cpu_time_delta=int(item.get("cpu_time_delta") or 0),
+                        buffer_gets_delta=int(item.get("buffer_gets_delta") or 0),
+                        disk_reads_delta=int(item.get("disk_reads_delta") or 0),
+                        rows_processed_delta=int(item.get("rows_processed_delta") or 0),
+                    )
+                    for item in sql_metrics_data
+                    if item.get("sql_id")
+                ]
+                if sql_metrics:
+                    SqlPerformanceMetric.objects.bulk_create(sql_metrics, batch_size=100)
+
+            if wait_sql_samples_data:
+                wait_sql_samples = [
+                    WaitSqlSample(
+                        snapshot=snapshot,
+                        agent_name=snapshot.agent_name,
+                        timestamp=sample_time,
+                        event=str(item.get("event", ""))[:256],
+                        wait_class=str(item.get("wait_class", ""))[:64],
+                        sql_id=str(item.get("sql_id", ""))[:13],
+                        session_count=int(item.get("session_count") or 0),
+                    )
+                    for item in wait_sql_samples_data
+                    if item.get("event") and item.get("sql_id")
+                ]
+                if wait_sql_samples:
+                    WaitSqlSample.objects.bulk_create(wait_sql_samples, batch_size=100)
+
+            if oracle_snapshot_data:
+                OracleDbSnapshot.objects.create(
+                    agent_name=snapshot.agent_name,
+                    timestamp=sample_time,
+                    db_overview=oracle_snapshot_data.get("db_overview", {}),
+                    resource_utilization=oracle_snapshot_data.get("resource_utilization", {}),
+                    session_activity=oracle_snapshot_data.get("session_activity", {}),
+                    sql_performance=oracle_snapshot_data.get("sql_performance", {}),
+                    tablespace_storage=oracle_snapshot_data.get("tablespace_storage", {}),
+                    dataguard=oracle_snapshot_data.get("dataguard", {}),
+                    locks_contention=oracle_snapshot_data.get("locks_contention", {}),
+                    background_process=oracle_snapshot_data.get("background_process", {}),
+                    redo_archive=oracle_snapshot_data.get("redo_archive", {}),
+                    backup_rman=oracle_snapshot_data.get("backup_rman", {}),
+                    security=oracle_snapshot_data.get("security", {}),
+                    alerts=oracle_snapshot_data.get("alerts", {}),
+                    configuration=oracle_snapshot_data.get("configuration", {}),
+                    health_score=float(oracle_snapshot_data.get("health_score") or 0),
+                )
+
+            if sqlserver_snapshot_data:
+                SqlServerDbSnapshot.objects.create(
+                    agent_name=snapshot.agent_name,
+                    timestamp=sample_time,
+                    db_overview=sqlserver_snapshot_data.get("db_overview", {}),
+                    resource_utilization=sqlserver_snapshot_data.get("resource_utilization", {}),
+                    session_activity=sqlserver_snapshot_data.get("session_activity", {}),
+                    sql_performance=sqlserver_snapshot_data.get("sql_performance", {}),
+                    waits=sqlserver_snapshot_data.get("waits", {}),
+                    storage=sqlserver_snapshot_data.get("storage", {}),
+                    alerts=sqlserver_snapshot_data.get("alerts", {}),
+                    configuration=sqlserver_snapshot_data.get("configuration", {}),
+                    health_score=float(sqlserver_snapshot_data.get("health_score") or 0),
+                )
+
+            if process_samples_data:
+                ProcessSample.objects.bulk_create([
+                    ProcessSample(
+                        agent=agent_obj,
+                        timestamp=sample_time,
+                        pid=int(p.get("pid") or 0),
+                        name=str(p.get("name") or "")[:256],
+                        cpu_percent=float(p.get("cpu_percent") or 0),
+                        memory_percent=float(p.get("memory_percent") or 0),
+                    )
+                    for p in process_samples_data if p.get("name")
+                ], batch_size=100)
+
+            if service_status_data:
+                ServiceStatus.objects.bulk_create([
+                    ServiceStatus(
+                        agent=agent_obj,
+                        timestamp=sample_time,
+                        service_name=str(s.get("service_name") or "")[:256],
+                        status="Running" if str(s.get("status", "Running")).lower() == "running" else "Stopped",
+                        restart_count=int(s.get("restart_count") or 0),
+                        auto_restart_enabled=bool(s.get("auto_restart_enabled") or False),
+                    )
+                    for s in service_status_data if s.get("service_name")
+                ], batch_size=100)
+
+            if instance_metrics_data:
+                for inst in instance_metrics_data:
+                    iname = str(inst.get("instance_name") or "")[:128]
+                    if not iname:
+                        continue
+                    status = "Running" if str(inst.get("status", "Running")).lower() == "running" else "Down"
+                    itype = str(inst.get("instance_type", "Custom"))[:32]
+
+                    prev = InstanceMetric.objects.filter(agent=agent_obj, instance_name=iname).order_by('-timestamp').first()
+                    InstanceMetric.objects.create(
+                        agent=agent_obj,
+                        timestamp=sample_time,
+                        instance_name=iname,
+                        instance_type=itype if itype in ("Oracle", "MySQL", "Application", "Tomcat", "Custom") else "Custom",
+                        status=status,
+                        restart_count=int(inst.get("restart_count") or 0),
+                        cpu_percent=float(inst.get("cpu_percent") or 0),
+                        memory_percent=float(inst.get("memory_percent") or 0),
+                    )
+                    if prev and prev.status == "Down" and status == "Running":
+                        open_down = DowntimeHistory.objects.filter(
+                            agent=agent_obj, instance_name=iname, recovered_at__isnull=True
+                        ).order_by('-down_start').first()
+                        if open_down:
+                            open_down.recovered_at = sample_time
+                            open_down.duration_seconds = int((sample_time - open_down.down_start).total_seconds())
+                            open_down.save()
+                    elif prev and prev.status == "Running" and status == "Down":
+                        DowntimeHistory.objects.create(
+                            agent=agent_obj,
+                            instance_name=iname,
+                            instance_type=itype,
+                            down_start=sample_time,
+                        )
+
+            # Incident + notification generation
+            generated = []
+            if float(data["host_cpu"]) > 95:
+                generated.append(("Critical", "CPU usage above 95%", "Host CPU threshold exceeded"))
+            if float(data["host_memory"]) > 90:
+                generated.append(("Critical", "Host memory usage above 90%", "Host memory threshold exceeded"))
+            if float(data.get("disk_used_percent") or 0) > 90:
+                generated.append(("Warning", "Disk usage above 90%", "Disk threshold exceeded"))
+            if int(data["active_sessions"]) > 200:
+                generated.append(("Warning", "Database sessions high", "Active sessions above threshold"))
+            if oracle_snapshot_data:
+                for ts in oracle_snapshot_data.get("tablespace_storage", {}).get("tablespaces", []):
+                    if float(ts.get("used_percent") or 0) > 90:
+                        generated.append(("Warning", f"Tablespace {ts.get('tablespace_name')} above 90%", "Tablespace threshold crossed"))
+                for proc in oracle_snapshot_data.get("background_process", {}).get("processes", []):
+                    if int(proc.get("running_count") or 0) == 0:
+                        generated.append(("Critical", f"Background process {proc.get('name')} not running", "Critical Oracle background process down"))
+
+            for sev, title, desc in generated:
+                incident = Incident.objects.create(
+                    agent=agent_obj,
+                    severity=sev,
+                    description=desc,
+                    start_time=sample_time,
+                    is_active=True,
+                )
+                WebNotification.objects.create(
+                    agent=agent_obj,
+                    severity=sev,
+                    title=title,
+                    message=desc,
+                )
+                if settings.ENABLE_EMAIL_ALERTS and settings.ALERT_EMAIL_TO:
+                    try:
+                        send_mail(
+                            subject=f"[{sev}] {agent_obj.agent_name} - {title}",
+                            message=f"{desc}\nTime: {sample_time.isoformat()}",
+                            from_email=settings.ALERT_EMAIL_FROM or None,
+                            recipient_list=settings.ALERT_EMAIL_TO,
+                            fail_silently=True,
+                        )
+                    except Exception:
+                        pass
+
+            # Monthly SLA update
+            month = sample_time.strftime("%Y-%m")
+            month_start = sample_time.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            next_month = (month_start + timedelta(days=32)).replace(day=1)
+            down_qs = DowntimeHistory.objects.filter(agent=agent_obj, down_start__lt=next_month)
+            total_down = 0
+            durations = []
+            for d in down_qs:
+                end = d.recovered_at or sample_time
+                overlap_start = max(d.down_start, month_start)
+                overlap_end = min(end, next_month)
+                if overlap_end > overlap_start:
+                    dur = int((overlap_end - overlap_start).total_seconds())
+                    total_down += dur
+                    durations.append(dur)
+            month_seconds = int((next_month - month_start).total_seconds())
+            uptime_pct = 100.0 * max(month_seconds - total_down, 0) / month_seconds if month_seconds else 100.0
+            mttr = int(sum(durations) / len(durations)) if durations else 0
+            mtbf = int((month_seconds - total_down) / len(durations)) if durations else month_seconds
+            SLASummary.objects.update_or_create(
+                agent=agent_obj,
+                month=month,
+                defaults={
+                    "uptime_percentage": uptime_pct,
+                    "total_downtime_seconds": total_down,
+                    "mttr_seconds": mttr,
+                    "mtbf_seconds": mtbf,
+                },
+            )
+
+        return Response({"status": "success"})
+    except (ValueError, TypeError) as e:
+        return Response(
+            {"status": "error", "message": f"Invalid data type: {str(e)}"}, 
+            status=400
+        )
+    except Exception as e:
+        return Response(
+            {"status": "error", "message": str(e)}, 
+            status=500
+        )
+
+
+@require_http_methods(["GET", "POST"])
+def login_view(request):
+    if request.user.is_authenticated:
+        return redirect('dashboard')
+    
+    if request.method == 'POST':
+        username = request.POST.get('username')
+        password = request.POST.get('password')
+        user = authenticate(request, username=username, password=password)
+        
+        if user is not None:
+            login(request, user)
+            return redirect('dashboard')
+        else:
+            return render(request, 'login.html', {'error': 'Invalid credentials'})
+    
+    return render(request, 'login.html')
+
+
+def get_time_range(hours=24):
+    """Get start and end datetime for filtering"""
+    end = timezone.now()
+    start = end - timedelta(hours=hours)
+    return start, end
+
+
+def format_seconds(seconds):
+    seconds = max(int(seconds), 0)
+    h = seconds // 3600
+    m = (seconds % 3600) // 60
+    s = seconds % 60
+    return f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def to_local(dt):
+    if not dt:
+        return dt
+    if timezone.is_naive(dt):
+        dt = timezone.make_aware(dt, timezone.utc)
+    return timezone.localtime(dt, timezone.get_current_timezone())
+
+
+def local_label(dt, fmt="%Y-%m-%d %H:%M"):
+    if not dt:
+        return ""
+    return to_local(dt).strftime(fmt)
+
+
+def make_json_safe(value):
+    if isinstance(value, dict):
+        return {str(k): make_json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [make_json_safe(v) for v in value]
+    if isinstance(value, (datetime, date, time)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    return value
+
+
+def parse_point_time(value):
+    if not value:
+        return None
+    parsed = parse_datetime(value)
+    if parsed is None:
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if timezone.is_naive(parsed):
+        return timezone.make_aware(parsed, timezone.get_current_timezone())
+    return parsed
+
+
+def smooth_zero_series(values):
+    if not values:
+        return values
+    out = [float(v or 0) for v in values]
+    non_zero_exists = any(v > 0 for v in out)
+    if not non_zero_exists:
+        return out
+
+    # Forward fill zeros from last non-zero value.
+    last = None
+    for i, v in enumerate(out):
+        if v > 0:
+            last = v
+        elif last is not None:
+            out[i] = last
+
+    # Backward fill leading zeros from next non-zero value.
+    nxt = None
+    for i in range(len(out) - 1, -1, -1):
+        v = out[i]
+        if v > 0:
+            nxt = v
+        elif nxt is not None:
+            out[i] = nxt
+    return out
+
+
+def get_health_status(db_cpu, host_cpu, memory_percent, sessions):
+    """Determine health status based on metrics"""
+    if db_cpu > 90 or host_cpu > 90 or memory_percent > 85 or sessions > 200:
+        return 'critical', '#dc3545'
+    elif db_cpu > 70 or host_cpu > 70 or memory_percent > 70 or sessions > 100:
+        return 'warning', '#ffc107'
+    else:
+        return 'healthy', '#28a745'
+
+
+def _severity_rank(level):
+    return {"healthy": 0, "warning": 1, "critical": 2}.get(level, 0)
+
+
+def _max_severity(a, b):
+    return a if _severity_rank(a) >= _severity_rank(b) else b
+
+
+def _assess_agent_sections(snapshot, top_sql):
+    section_status = {
+        "db_overview": "healthy",
+        "resource": "healthy",
+        "session": "healthy",
+        "sql": "healthy",
+        "tablespace": "healthy",
+        "dataguard": "healthy",
+        "locks": "healthy",
+        "background": "healthy",
+        "redo": "healthy",
+        "backup": "healthy",
+        "security": "healthy",
+        "alerts": "healthy",
+        "config": "healthy",
+    }
+    improvements = []
+
+    if not snapshot:
+        improvements.append("No Oracle snapshot in selected range. Keep the agent running and verify API ingestion.")
+        return section_status, improvements
+
+    db = snapshot.db_overview or {}
+    resource = snapshot.resource_utilization or {}
+    sess = snapshot.session_activity or {}
+    tablespace = snapshot.tablespace_storage or {}
+    dg = snapshot.dataguard or {}
+    locks = snapshot.locks_contention or {}
+    bg = snapshot.background_process or {}
+    redo = snapshot.redo_archive or {}
+    backup = snapshot.backup_rman or {}
+    sec = snapshot.security or {}
+    alerts = snapshot.alerts or {}
+    config = snapshot.configuration or {}
+
+    # 1) DB Overview
+    open_mode = str(db.get("open_mode", "")).upper()
+    if open_mode not in ("READ WRITE", "READ ONLY"):
+        section_status["db_overview"] = "critical"
+        improvements.append(f"Database open mode is {open_mode or 'UNKNOWN'}. Verify instance availability.")
+
+    # 2) Resource
+    host_cpu = float(resource.get("host_cpu_usage_pct") or 0)
+    bchr = float(resource.get("buffer_cache_hit_ratio") or 0)
+    if host_cpu > 90:
+        section_status["resource"] = "critical"
+        improvements.append("Host CPU is above 90%. Investigate top SQL/session CPU consumers.")
+    elif host_cpu > 75:
+        section_status["resource"] = "warning"
+        improvements.append("Host CPU is above 75%. Monitor CPU trend and tune expensive SQL.")
+    if bchr < 80:
+        section_status["resource"] = _max_severity(section_status["resource"], "critical")
+        improvements.append("Buffer cache hit ratio is low (<80%). Review buffer cache sizing and read-heavy SQL.")
+    elif bchr < 90:
+        section_status["resource"] = _max_severity(section_status["resource"], "warning")
+        improvements.append("Buffer cache hit ratio is below 90%. Check physical read pressure.")
+
+    # 3) Sessions
+    active = int(sess.get("active_sessions") or 0)
+    blocked = int(sess.get("blocked_sessions") or 0)
+    if active > 200:
+        section_status["session"] = "critical"
+        improvements.append("Active sessions > 200. Investigate wait classes and connection burst.")
+    elif active > 120:
+        section_status["session"] = "warning"
+        improvements.append("Active sessions > 120. Monitor load and pool sizing.")
+    if blocked > 5:
+        section_status["session"] = _max_severity(section_status["session"], "critical")
+        improvements.append("Multiple blocked sessions detected (>5). Analyze lock chains.")
+    elif blocked > 0:
+        section_status["session"] = _max_severity(section_status["session"], "warning")
+        improvements.append("Blocked sessions detected. Check blockers and long transactions.")
+
+    # 4) SQL
+    max_cpu_sql = 0
+    max_elapsed_sql = 0
+    for s in top_sql:
+        max_cpu_sql = max(max_cpu_sql, int(getattr(s, "cpu_time_delta", 0) or 0))
+        max_elapsed_sql = max(max_elapsed_sql, int(getattr(s, "elapsed_time_delta", 0) or 0))
+    if max_cpu_sql > 300000000 or max_elapsed_sql > 400000000:
+        section_status["sql"] = "critical"
+        improvements.append("Top SQL deltas are very high. Tune top SQL IDs and execution plans.")
+    elif max_cpu_sql > 120000000 or max_elapsed_sql > 180000000:
+        section_status["sql"] = "warning"
+        improvements.append("High SQL CPU/elapsed deltas observed. Review top SQL list.")
+
+    # 5) Tablespace
+    ts_list = tablespace.get("tablespaces", []) or []
+    max_ts = max([float(t.get("used_percent") or 0) for t in ts_list], default=0)
+    if max_ts > 95:
+        section_status["tablespace"] = "critical"
+        improvements.append(f"Tablespace usage peaked at {max_ts:.1f}%. Add space or purge data.")
+    elif max_ts > 85:
+        section_status["tablespace"] = "warning"
+        improvements.append(f"Tablespace usage is high ({max_ts:.1f}%). Plan growth actions.")
+
+    # 6) Data Guard
+    apply_lag = str(dg.get("apply_lag") or "")
+    transport_lag = str(dg.get("transport_lag") or "")
+    if any(x and x not in ("+00 00:00:00", "0", "00:00:00") for x in [apply_lag, transport_lag]):
+        section_status["dataguard"] = "warning"
+        improvements.append(f"Data Guard lag detected (apply={apply_lag}, transport={transport_lag}).")
+
+    # 7) Locks
+    blk = int(locks.get("blocking_locks") or 0)
+    if blk > 10:
+        section_status["locks"] = "critical"
+        improvements.append("Blocking lock count is high (>10). Immediate lock contention analysis needed.")
+    elif blk > 0:
+        section_status["locks"] = "warning"
+        improvements.append("Blocking locks detected. Review blockers and row lock waits.")
+
+    # 8) Background process
+    bg_rows = bg.get("processes", []) or []
+    if not bg_rows:
+        section_status["background"] = "warning"
+        improvements.append("Background process stats unavailable. Verify privileges on v$bgprocess.")
+    else:
+        down = [p.get("name") for p in bg_rows if int(p.get("running_count") or 0) == 0]
+        if down:
+            section_status["background"] = "critical"
+            improvements.append(f"Background process not running: {', '.join(down)}.")
+
+    # 9) Redo/archive
+    fra = float(redo.get("fra_usage_pct") or 0)
+    if fra > 90:
+        section_status["redo"] = "critical"
+        improvements.append(f"FRA usage is {fra:.1f}%. Increase FRA size or delete/archive backups.")
+    elif fra > 80:
+        section_status["redo"] = "warning"
+        improvements.append(f"FRA usage is {fra:.1f}%. Monitor redo/archive growth closely.")
+
+    # 10) Backup
+    bstatus = str(backup.get("last_backup_status") or "").upper()
+    if not bstatus:
+        section_status["backup"] = "warning"
+        improvements.append("Backup status unavailable. Verify RMAN catalog/view access.")
+    elif "FAILED" in bstatus:
+        section_status["backup"] = "critical"
+        improvements.append("Last RMAN backup failed. Validate backup jobs and media destinations.")
+    elif "COMPLETED" not in bstatus:
+        section_status["backup"] = "warning"
+        improvements.append(f"Last RMAN status is {bstatus}. Confirm backup consistency.")
+
+    # 11) Security
+    failed_login = int(sec.get("failed_login_24h") or 0)
+    locked_accounts = int(sec.get("locked_accounts") or 0)
+    if failed_login > 100:
+        section_status["security"] = "critical"
+        improvements.append("Failed logins in 24h exceed 100. Investigate potential brute-force attempts.")
+    elif failed_login > 20:
+        section_status["security"] = "warning"
+        improvements.append("Failed logins in 24h are elevated. Review authentication logs.")
+    if locked_accounts > 50:
+        section_status["security"] = _max_severity(section_status["security"], "warning")
+        improvements.append("Large number of locked accounts detected. Validate account management policy.")
+
+    # 12) Alerts
+    alert_count = len(alerts.get("recent_alerts", []) or [])
+    if alert_count > 25:
+        section_status["alerts"] = "critical"
+        improvements.append(f"{alert_count} alert log entries in 24h. Investigate recurring ORA/TNS issues.")
+    elif alert_count > 0:
+        section_status["alerts"] = "warning"
+        improvements.append(f"{alert_count} alert log entries in 24h. Review recent critical messages.")
+
+    # 14) Config
+    non_defaults = len(config.get("non_default_parameters", []) or [])
+    if non_defaults > 20:
+        section_status["config"] = "warning"
+        improvements.append("Many non-default parameters detected. Review and baseline configuration drift.")
+
+    if not improvements:
+        improvements.append("No major risk indicators detected. Continue monitoring trend stability.")
+    return section_status, improvements
+
+
+def get_issues(metrics):
+    """Identify performance issues from metrics"""
+    issues = []
+    
+    if not metrics.exists():
+        return issues
+    
+    # High CPU utilization
+    high_cpu = metrics.filter(db_cpu__gt=80).count()
+    if high_cpu > len(metrics) * 0.3:
+        issues.append({
+            'type': 'High CPU',
+            'severity': 'critical',
+            'description': f'{high_cpu}/{metrics.count()} readings above 80%',
+            'action': 'Check running queries and sessions'
+        })
+    
+    # High active sessions
+    high_sessions = metrics.filter(active_sessions__gt=150).count()
+    if high_sessions > 0:
+        issues.append({
+            'type': 'High Session Count',
+            'severity': 'warning',
+            'description': f'{high_sessions} readings with >150 sessions',
+            'action': 'Monitor session growth patterns'
+        })
+    
+    # High host memory usage
+    high_memory = metrics.filter(host_memory__gt=75).count()
+    if high_memory > len(metrics) * 0.2:
+        issues.append({
+            'type': 'High Memory Usage',
+            'severity': 'warning',
+            'description': f'{high_memory}/{metrics.count()} host memory readings above 75%',
+            'action': 'Review host memory consumers and OS process pressure'
+        })
+    
+    # Logical reads spike
+    latest = metrics.order_by('-timestamp').first()
+    if latest and latest.logical_reads > 100000000:
+        issues.append({
+            'type': 'High Logical Reads',
+            'severity': 'warning',
+            'description': f'Latest reading: {latest.logical_reads:,}',
+            'action': 'Check for full table scans and inefficient queries'
+        })
+
+    # High elapsed SQL time
+    if latest:
+        elapsed_spikes = SqlPerformanceMetric.objects.filter(
+            agent_name=latest.agent_name,
+            timestamp__gte=latest.timestamp - timedelta(hours=1),
+            elapsed_time_delta__gt=5000000
+        ).count()
+        if elapsed_spikes > 0:
+            issues.append({
+                'type': 'High Elapsed Time',
+                'severity': 'warning',
+                'description': f'{elapsed_spikes} SQL samples above 5s elapsed delta',
+                'action': 'Drill into top SQL by elapsed time'
+            })
+    
+    return issues
+
+
+def _agent_status_reasons(metric, heartbeat_age_seconds=None):
+    reasons = []
+    if metric.db_cpu > 90:
+        reasons.append(f"DB CPU {metric.db_cpu:.1f}% > 90%")
+    elif metric.db_cpu > 70:
+        reasons.append(f"DB CPU {metric.db_cpu:.1f}% > 70%")
+
+    if metric.host_cpu > 90:
+        reasons.append(f"Host CPU {metric.host_cpu:.1f}% > 90%")
+    elif metric.host_cpu > 70:
+        reasons.append(f"Host CPU {metric.host_cpu:.1f}% > 70%")
+
+    if metric.host_memory > 85:
+        reasons.append(f"Memory {metric.host_memory:.1f}% > 85%")
+    elif metric.host_memory > 70:
+        reasons.append(f"Memory {metric.host_memory:.1f}% > 70%")
+
+    if metric.active_sessions > 200:
+        reasons.append(f"Active sessions {metric.active_sessions} > 200")
+    elif metric.active_sessions > 100:
+        reasons.append(f"Active sessions {metric.active_sessions} > 100")
+
+    if heartbeat_age_seconds is not None and heartbeat_age_seconds > 120:
+        reasons.append(f"No heartbeat for {int(heartbeat_age_seconds)}s")
+    return reasons
+
+
+def _agent_status_reason_items(metric, heartbeat_age_seconds=None):
+    items = []
+    if metric.db_cpu > 90:
+        items.append({"text": f"DB CPU {metric.db_cpu:.1f}% > 90%", "metric": "db_cpu"})
+    elif metric.db_cpu > 70:
+        items.append({"text": f"DB CPU {metric.db_cpu:.1f}% > 70%", "metric": "db_cpu"})
+
+    if metric.host_cpu > 90:
+        items.append({"text": f"Host CPU {metric.host_cpu:.1f}% > 90%", "metric": "host_cpu"})
+    elif metric.host_cpu > 70:
+        items.append({"text": f"Host CPU {metric.host_cpu:.1f}% > 70%", "metric": "host_cpu"})
+
+    if metric.host_memory > 85:
+        items.append({"text": f"Memory {metric.host_memory:.1f}% > 85%", "metric": "host_memory"})
+    elif metric.host_memory > 70:
+        items.append({"text": f"Memory {metric.host_memory:.1f}% > 70%", "metric": "host_memory"})
+
+    if metric.active_sessions > 200:
+        items.append({"text": f"Active sessions {metric.active_sessions} > 200", "metric": "active_sessions"})
+    elif metric.active_sessions > 100:
+        items.append({"text": f"Active sessions {metric.active_sessions} > 100", "metric": "active_sessions"})
+
+    if heartbeat_age_seconds is not None and heartbeat_age_seconds > 120:
+        items.append({"text": f"No heartbeat for {int(heartbeat_age_seconds)}s", "metric": "host_cpu"})
+
+    return items
+
+
+def _build_oci_config_from_account(account, tenancy_ocid=None):
+    tenancy_value = (tenancy_ocid or account.tenant_identifier or "").strip()
+    default_region = (
+        (account.region or "").strip()
+        or os.getenv("ACTMON_OCI_DEFAULT_REGION", "").strip()
+        or os.getenv("ACTMON_OCI_USAGE_REGION", "").strip()
+        or "us-ashburn-1"
+    )
+    cfg = {
+        "user": (account.oci_user_ocid or "").strip(),
+        "fingerprint": (account.oci_fingerprint or "").strip(),
+        "tenancy": tenancy_value,
+        "region": default_region,
+    }
+    key_content = (account.oci_private_key_content or "").strip()
+    # If pasted with escaped newlines, normalize to PEM format.
+    if "\\n" in key_content and "\n" not in key_content:
+        key_content = key_content.replace("\\n", "\n")
+    if key_content.startswith('"') and key_content.endswith('"'):
+        key_content = key_content[1:-1]
+    key_path = (account.oci_private_key_path or "").strip()
+    passphrase = (account.oci_passphrase or "").strip()
+    if key_content:
+        cfg["key_content"] = key_content
+    elif key_path:
+        cfg["key_file"] = key_path
+    if passphrase:
+        cfg["pass_phrase"] = passphrase
+    return cfg
+
+
+def _oracle_auto_discover(account, tenancy_obj=None):
+    try:
+        import oci
+    except Exception as ex:
+        raise RuntimeError(f"OCI SDK not available: {ex}")
+
+    tenancy_ocid = tenancy_obj.tenancy_ocid if tenancy_obj else account.tenant_identifier
+    config = _build_oci_config_from_account(account, tenancy_ocid=tenancy_ocid)
+    required = ["user", "fingerprint", "tenancy"]
+    missing = [k for k in required if not config.get(k)]
+    if missing:
+        raise RuntimeError(f"Missing OCI credentials/settings: {', '.join(missing)}")
+    tenancy_value = str(config.get("tenancy") or "").strip()
+    if not re.match(r"^ocid1\.tenancy\..+", tenancy_value):
+        raise RuntimeError(
+            "Invalid tenancy OCID format. Expected value like 'ocid1.tenancy.oc1..xxxx'. "
+            "Update Tenant Identifier (or Tenancy OCID)."
+        )
+    if not (config.get("key_content") or config.get("key_file")):
+        raise RuntimeError("Missing OCI private key: provide key content or key file path.")
+    if config.get("key_file") and not os.path.exists(config["key_file"]):
+        raise RuntimeError(f"OCI key file not found: {config['key_file']}")
+
+    identity = oci.identity.IdentityClient(config)
+    tenancy_data = identity.get_tenancy(config["tenancy"]).data
+    if tenancy_obj is None:
+        tenancy_obj, _ = OracleTenancy.objects.update_or_create(
+            cloud_account=account,
+            tenancy_ocid=tenancy_data.id,
+            defaults={
+                "tenancy_name": tenancy_data.name or account.account_name,
+                "home_region": tenancy_data.home_region_key or account.region,
+                "is_active": True,
+            },
+        )
+    else:
+        tenancy_obj.tenancy_name = tenancy_obj.tenancy_name or tenancy_data.name or tenancy_obj.tenancy_ocid
+        tenancy_obj.home_region = tenancy_obj.home_region or tenancy_data.home_region_key or account.region
+        tenancy_obj.save(update_fields=["tenancy_name", "home_region"])
+    # If account region is empty, auto-fill from tenancy home region.
+    if not (account.region or "").strip() and (tenancy_obj.home_region or "").strip():
+        account.region = tenancy_obj.home_region.strip()
+        account.save(update_fields=["region", "updated_at"])
+
+    compartments_resp = oci.pagination.list_call_get_all_results(
+        identity.list_compartments,
+        compartment_id=tenancy_obj.tenancy_ocid,
+        compartment_id_in_subtree=True,
+        access_level="ANY",
+    )
+    compartment_items = [c for c in (compartments_resp.data or []) if str(c.lifecycle_state) != "DELETED"]
+
+    discovered_compartments = 0
+    discovered_instances = 0
+    discovered_storage = 0
+    discovered_databases = 0
+    discovered_networking = 0
+    discovered_other = 0
+
+    comp_map = {}
+    for comp in compartment_items:
+        comp_obj, _ = OracleCompartment.objects.update_or_create(
+            tenancy=tenancy_obj,
+            compartment_ocid=comp.id,
+            defaults={
+                "compartment_name": comp.name or comp.id,
+                "parent_compartment": comp.compartment_id or "root",
+                "lifecycle_state": str(comp.lifecycle_state or "ACTIVE"),
+            },
+        )
+        comp_map[comp.id] = comp_obj
+        discovered_compartments += 1
+
+    # Scan all subscribed regions, not a single configured region.
+    region_names = []
+    try:
+        subs = identity.list_region_subscriptions(tenancy_obj.tenancy_ocid).data or []
+        for s in subs:
+            rn = getattr(s, "region_name", None)
+            if rn:
+                region_names.append(str(rn))
+    except Exception:
+        pass
+    if not region_names:
+        region_names = [config.get("region")]
+    region_names = [r for r in dict.fromkeys(region_names) if r]
+
+    for region_name in region_names:
+        region_config = dict(config)
+        region_config["region"] = region_name
+
+        compute = block = object_storage = database_client = network_client = lb_client = None
+        object_storage_namespace = ""
+        try:
+            compute = oci.core.ComputeClient(region_config)
+        except Exception:
+            pass
+        try:
+            block = oci.core.BlockstorageClient(region_config)
+        except Exception:
+            pass
+        try:
+            object_storage = oci.object_storage.ObjectStorageClient(region_config)
+            object_storage_namespace = object_storage.get_namespace().data
+        except Exception:
+            object_storage = None
+        try:
+            database_client = oci.database.DatabaseClient(region_config)
+        except Exception:
+            pass
+        try:
+            network_client = oci.core.VirtualNetworkClient(region_config)
+        except Exception:
+            pass
+        try:
+            lb_client = oci.load_balancer.LoadBalancerClient(region_config)
+        except Exception:
+            pass
+
+        for comp in compartment_items:
+            comp_obj = comp_map.get(comp.id)
+            if not comp_obj:
+                continue
+
+            if compute:
+                try:
+                    inst_resp = oci.pagination.list_call_get_all_results(
+                        compute.list_instances,
+                        compartment_id=comp.id,
+                    )
+                    for inst in (inst_resp.data or []):
+                        if str(inst.lifecycle_state) in {"TERMINATED", "TERMINATING"}:
+                            continue
+                        OracleResource.objects.update_or_create(
+                            compartment=comp_obj,
+                            resource_ocid=inst.id,
+                            defaults={
+                                "resource_type": "instance",
+                                "resource_name": inst.display_name or inst.id,
+                                "lifecycle_state": str(inst.lifecycle_state or "RUNNING"),
+                                "shape_or_tier": str(getattr(inst, "shape", "") or ""),
+                                "size_gb": 0,
+                                "metadata": {
+                                    "region": region_name,
+                                    "availability_domain": getattr(inst, "availability_domain", ""),
+                                    "fault_domain": getattr(inst, "fault_domain", ""),
+                                },
+                            },
+                        )
+                        discovered_instances += 1
+                except Exception:
+                    pass
+
+            if block:
+                try:
+                    vol_resp = oci.pagination.list_call_get_all_results(
+                        block.list_volumes,
+                        compartment_id=comp.id,
+                    )
+                    for vol in (vol_resp.data or []):
+                        if str(vol.lifecycle_state) in {"TERMINATED", "TERMINATING"}:
+                            continue
+                        size_gb = float(getattr(vol, "size_in_gbs", 0) or 0)
+                        OracleResource.objects.update_or_create(
+                            compartment=comp_obj,
+                            resource_ocid=vol.id,
+                            defaults={
+                                "resource_type": "storage",
+                                "resource_name": vol.display_name or vol.id,
+                                "lifecycle_state": str(vol.lifecycle_state or "AVAILABLE"),
+                                "shape_or_tier": str(getattr(vol, "volume_group_id", "") or ""),
+                                "size_gb": size_gb,
+                                "metadata": {
+                                    "region": region_name,
+                                    "availability_domain": getattr(vol, "availability_domain", ""),
+                                },
+                            },
+                        )
+                        discovered_storage += 1
+                except Exception:
+                    pass
+
+            if object_storage and object_storage_namespace:
+                try:
+                    bkt_resp = oci.pagination.list_call_get_all_results(
+                        object_storage.list_buckets,
+                        namespace_name=object_storage_namespace,
+                        compartment_id=comp.id,
+                    )
+                    for bkt in (bkt_resp.data or []):
+                        size_gb = 0.0
+                        approx_size = getattr(bkt, "approximate_size", None)
+                        if approx_size:
+                            try:
+                                size_gb = float(approx_size) / (1024.0 * 1024.0 * 1024.0)
+                            except Exception:
+                                size_gb = 0.0
+                        OracleResource.objects.update_or_create(
+                            compartment=comp_obj,
+                            resource_ocid=getattr(bkt, "id", "") or f"bucket::{region_name}::{comp.id}::{bkt.name}",
+                            defaults={
+                                "resource_type": "object_storage",
+                                "resource_name": bkt.name or "bucket",
+                                "lifecycle_state": str(getattr(bkt, "lifecycle_state", "") or "ACTIVE"),
+                                "shape_or_tier": str(getattr(bkt, "storage_tier", "") or "STANDARD"),
+                                "size_gb": size_gb,
+                                "metadata": {
+                                    "region": region_name,
+                                    "namespace": object_storage_namespace,
+                                    "approximate_count": getattr(bkt, "approximate_count", None),
+                                    "approximate_size": approx_size,
+                                },
+                            },
+                        )
+                        discovered_storage += 1
+                except Exception:
+                    pass
+
+            if database_client:
+                try:
+                    db_resp = oci.pagination.list_call_get_all_results(
+                        database_client.list_db_systems,
+                        compartment_id=comp.id,
+                    )
+                    for dbs in (db_resp.data or []):
+                        if str(dbs.lifecycle_state) in {"TERMINATED", "TERMINATING"}:
+                            continue
+                        OracleResource.objects.update_or_create(
+                            compartment=comp_obj,
+                            resource_ocid=dbs.id,
+                            defaults={
+                                "resource_type": "database",
+                                "resource_name": dbs.display_name or dbs.id,
+                                "lifecycle_state": str(dbs.lifecycle_state or "AVAILABLE"),
+                                "shape_or_tier": str(getattr(dbs, "shape", "") or ""),
+                                "size_gb": 0,
+                                "metadata": {
+                                    "region": region_name,
+                                    "cpu_core_count": getattr(dbs, "cpu_core_count", None),
+                                    "db_version": getattr(dbs, "db_version", None),
+                                },
+                            },
+                        )
+                        discovered_databases += 1
+                except Exception:
+                    pass
+
+                try:
+                    ad_resp = oci.pagination.list_call_get_all_results(
+                        database_client.list_autonomous_databases,
+                        compartment_id=comp.id,
+                    )
+                    for adb in (ad_resp.data or []):
+                        if str(adb.lifecycle_state) in {"TERMINATED", "TERMINATING"}:
+                            continue
+                        OracleResource.objects.update_or_create(
+                            compartment=comp_obj,
+                            resource_ocid=adb.id,
+                            defaults={
+                                "resource_type": "database",
+                                "resource_name": adb.display_name or adb.id,
+                                "lifecycle_state": str(adb.lifecycle_state or "AVAILABLE"),
+                                "shape_or_tier": "autonomous",
+                                "size_gb": float(getattr(adb, "data_storage_size_in_tbs", 0) or 0) * 1024.0,
+                                "metadata": {
+                                    "region": region_name,
+                                    "cpu_core_count": getattr(adb, "cpu_core_count", None),
+                                },
+                            },
+                        )
+                        discovered_databases += 1
+                except Exception:
+                    pass
+
+            if network_client:
+                try:
+                    vcn_resp = oci.pagination.list_call_get_all_results(
+                        network_client.list_vcns,
+                        compartment_id=comp.id,
+                    )
+                    for vcn in (vcn_resp.data or []):
+                        OracleResource.objects.update_or_create(
+                            compartment=comp_obj,
+                            resource_ocid=vcn.id,
+                            defaults={
+                                "resource_type": "networking",
+                                "resource_name": f"VCN: {vcn.display_name or vcn.id}",
+                                "lifecycle_state": str(vcn.lifecycle_state or "AVAILABLE"),
+                                "shape_or_tier": "vcn",
+                                "size_gb": 0,
+                                "metadata": {"region": region_name, "cidr_block": getattr(vcn, "cidr_block", "")},
+                            },
+                        )
+                        discovered_networking += 1
+                except Exception:
+                    pass
+
+            if lb_client:
+                try:
+                    lb_resp = oci.pagination.list_call_get_all_results(
+                        lb_client.list_load_balancers,
+                        compartment_id=comp.id,
+                    )
+                    for lb in (lb_resp.data or []):
+                        OracleResource.objects.update_or_create(
+                            compartment=comp_obj,
+                            resource_ocid=lb.id,
+                            defaults={
+                                "resource_type": "networking",
+                                "resource_name": f"LoadBalancer: {lb.display_name or lb.id}",
+                                "lifecycle_state": str(lb.lifecycle_state or "ACTIVE"),
+                                "shape_or_tier": "load_balancer",
+                                "size_gb": 0,
+                                "metadata": {"region": region_name, "shape_name": getattr(lb, "shape_name", "")},
+                            },
+                        )
+                        discovered_networking += 1
+                except Exception:
+                    pass
+
+    return {
+        "tenancy": tenancy_obj.tenancy_name,
+        "regions_scanned": len(region_names),
+        "compartments": discovered_compartments,
+        "instances": discovered_instances,
+        "storage": discovered_storage,
+        "databases": discovered_databases,
+        "networking": discovered_networking,
+        "other": discovered_other,
+    }
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def dashboard(request):
+    hours = int(request.GET.get('hours', 24))
+    start_time, end_time = get_time_range(hours)
+
+    env_filter = request.GET.get('environment', '').strip()
+    os_filter = request.GET.get('os_type', '').strip()
+    status_filter = request.GET.get('status', '').strip().lower()
+    instance_type_filter = request.GET.get('instance_type', '').strip()
+
+    agents_qs = Agent.objects.all().order_by('agent_name')
+    if env_filter:
+        agents_qs = agents_qs.filter(environment=env_filter)
+    if os_filter:
+        agents_qs = agents_qs.filter(os_type=os_filter)
+    
+    # Get metrics
+    metrics = AgentMetric.objects.filter(timestamp__range=[start_time, end_time]).order_by('-timestamp')
+    
+    # Latest metric per agent in this time range
+    latest_by_agent = {}
+    for metric in metrics:
+        if metric.agent_name not in latest_by_agent:
+            latest_by_agent[metric.agent_name] = metric
+
+    now = timezone.now()
+    agent_overview = []
+    online_count = 0
+    offline_count = 0
+    for agent in agents_qs:
+        hb = agent.last_heartbeat
+        status = "Offline"
+        is_online = False
+        offline_since = None
+        offline_duration = "00:00:00"
+        last_seen_uptime = int(agent.last_seen_uptime or 0)
+        if hb:
+            delta = (now - hb).total_seconds()
+            if delta <= 120:
+                status = "Online"
+                is_online = True
+            else:
+                offline_since = hb
+                offline_duration = format_seconds(delta)
+
+        if status_filter and status_filter != status.lower():
+            continue
+
+        if is_online:
+            online_count += 1
+        else:
+            offline_count += 1
+
+        latest = latest_by_agent.get(agent.agent_name)
+        latest_instance = InstanceMetric.objects.filter(agent=agent).order_by('-timestamp').first()
+        if instance_type_filter and latest_instance and latest_instance.instance_type != instance_type_filter:
+            continue
+        if instance_type_filter and not latest_instance:
+            continue
+        agent_overview.append({
+            "agent_name": agent.agent_name,
+            "db_type": agent.db_type,
+            "hostname": agent.hostname,
+            "ip_address": agent.ip_address,
+            "os_type": agent.os_type,
+            "agent_version": agent.agent_version,
+            "environment": agent.environment,
+            "last_heartbeat": hb,
+            "status": status,
+            "is_online": is_online,
+            "offline_since": offline_since,
+            "offline_seconds": int((now - hb).total_seconds()) if hb else 0,
+            "offline_duration": offline_duration,
+            "current_uptime": format_seconds(last_seen_uptime),
+            "db_cpu": latest.db_cpu if latest else 0,
+            "host_cpu": latest.host_cpu if latest else 0,
+            "host_memory": latest.host_memory if latest else 0,
+            "active_sessions": latest.active_sessions if latest else 0,
+            "instance_type": latest_instance.instance_type if latest_instance else "",
+        })
+
+    # Agent list
+    agent_list = [a["agent_name"] for a in agent_overview]
+    
+    # Get statistics
+    stats = metrics.aggregate(
+        avg_cpu=Avg('db_cpu'),
+        max_cpu=Max('db_cpu'),
+        min_cpu=Min('db_cpu'),
+        avg_sessions=Avg('active_sessions'),
+        max_sessions=Max('active_sessions'),
+        avg_host_cpu=Avg('host_cpu'),
+        max_host_cpu=Max('host_cpu'),
+        avg_host_memory=Avg('host_memory'),
+        max_host_memory=Max('host_memory'),
+    )
+    
+    # Fleet trend chart data: aggregate by minute across all agents
+    minute_buckets = defaultdict(lambda: {
+        'db_cpu': [],
+        'host_cpu': [],
+        'active_sessions': [],
+        'host_memory': [],
+    })
+    for m in metrics[:500]:
+        minute_key = m.timestamp.replace(second=0, microsecond=0)
+        minute_buckets[minute_key]['db_cpu'].append(m.db_cpu)
+        minute_buckets[minute_key]['host_cpu'].append(m.host_cpu)
+        minute_buckets[minute_key]['active_sessions'].append(m.active_sessions)
+        minute_buckets[minute_key]['host_memory'].append(m.host_memory)
+
+    sorted_minutes = sorted(minute_buckets.keys())[-30:]
+    chart_timestamps = [local_label(m, '%H:%M') for m in sorted_minutes]
+    chart_data = {
+        'timestamps': chart_timestamps,
+        'db_cpu': [
+            sum(minute_buckets[m]['db_cpu']) / len(minute_buckets[m]['db_cpu'])
+            for m in sorted_minutes
+        ],
+        'host_cpu': [
+            sum(minute_buckets[m]['host_cpu']) / len(minute_buckets[m]['host_cpu'])
+            for m in sorted_minutes
+        ],
+        'active_sessions': [
+            sum(minute_buckets[m]['active_sessions']) / len(minute_buckets[m]['active_sessions'])
+            for m in sorted_minutes
+        ],
+        'host_memory': [
+            sum(minute_buckets[m]['host_memory']) / len(minute_buckets[m]['host_memory'])
+            for m in sorted_minutes
+        ],
+    }
+    
+    # Get issues
+    issues = get_issues(metrics)
+    
+    # Per-agent summary and fleet health counts
+    agent_summary = {}
+    health_counts = {'healthy': 0, 'warning': 0, 'critical': 0}
+    for agent_name, latest in latest_by_agent.items():
+        status, color = get_health_status(latest.db_cpu, latest.host_cpu, latest.host_memory, latest.active_sessions)
+        health_counts[status] += 1
+        agent_summary[agent_name] = {
+            'status': status,
+            'color': color,
+            'db_cpu': latest.db_cpu,
+            'host_cpu': latest.host_cpu,
+            'sessions': latest.active_sessions,
+            'memory': latest.host_memory,
+            'timestamp': latest.timestamp,
+        }
+
+    # Latest agent comparison chart
+    comparison_agents = sorted(
+        latest_by_agent.values(),
+        key=lambda m: m.db_cpu,
+        reverse=True
+    )
+    comparison_data = {
+        'agents': [m.agent_name for m in comparison_agents],
+        'db_cpu': [m.db_cpu for m in comparison_agents],
+        'host_cpu': [m.host_cpu for m in comparison_agents],
+    }
+    
+    context = {
+        'metrics': metrics[:10],
+        'agent_overview': agent_overview,
+        'online_count': online_count,
+        'offline_count': offline_count,
+        'agents': agent_list,
+        'agent_summary': agent_summary,
+        'total_agents': len(agent_list),
+        'health_counts': health_counts,
+        'stats': stats,
+        'chart_data': json.dumps(chart_data),
+        'comparison_data': json.dumps(comparison_data),
+        'issues': issues,
+        'hours': hours,
+        'selected_environment': env_filter,
+        'selected_os_type': os_filter,
+        'selected_status': status_filter,
+        'selected_instance_type': instance_type_filter,
+        'environment_options': ['Production', 'UAT', 'Development'],
+        'os_type_options': sorted([x for x in Agent.objects.exclude(os_type='').values_list('os_type', flat=True).distinct()]),
+        'instance_type_options': ['Oracle', 'MySQL', 'Application', 'Tomcat', 'Custom'],
+        'time_options': [1, 6, 24, 7*24],
+        'cloud_counts': {
+            'oracle_accounts': CloudAccount.objects.filter(provider="Oracle", is_active=True).count(),
+            'oracle_tenancies': OracleTenancy.objects.count(),
+            'oracle_compartments': OracleCompartment.objects.count(),
+            'oracle_resources': OracleResource.objects.count(),
+            'azure_accounts': CloudAccount.objects.filter(provider="Azure", is_active=True).count(),
+            'azure_resources': AzureResource.objects.count(),
+            'aws_accounts': CloudAccount.objects.filter(provider="AWS", is_active=True).count(),
+            'aws_resources': AwsResource.objects.count(),
+        },
+    }
+    
+    return render(request, 'dashboard.html', context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def cloud_provider_placeholder(request, provider):
+    provider_name = (provider or "").strip().upper()
+    if provider_name not in {"AZURE", "AWS"}:
+        return redirect("dashboard")
+    accounts = CloudAccount.objects.filter(provider=provider_name.title()).order_by("account_name")
+    context = {
+        "provider": provider_name,
+        "accounts": accounts,
+    }
+    return render(request, "cloud_provider_placeholder.html", context)
+
+
+def _build_azure_clients_from_account(account):
+    try:
+        from azure.identity import ClientSecretCredential
+        from azure.mgmt.resource import ResourceManagementClient
+    except Exception as ex:
+        raise RuntimeError(f"Azure SDK not available: {ex}")
+
+    tenant_id = (account.azure_tenant_id or "").strip()
+    subscription_id = (account.azure_subscription_id or "").strip()
+    client_id = (account.azure_client_id or "").strip()
+    client_secret = (account.azure_client_secret or "").strip()
+    if not tenant_id or not subscription_id or not client_id or not client_secret:
+        raise RuntimeError("Missing Azure credentials: Tenant ID, Subscription ID, Client ID, and Client Secret are required.")
+
+    credential = ClientSecretCredential(tenant_id=tenant_id, client_id=client_id, client_secret=client_secret)
+    resource_client = ResourceManagementClient(credential, subscription_id)
+    return {
+        "credential": credential,
+        "subscription_id": subscription_id,
+        "resource_client": resource_client,
+    }
+
+
+def _classify_azure_resource_type(type_name):
+    t = str(type_name or "").lower()
+    if "compute/virtualmachines" in t or "containerinstance" in t or "kubernetes" in t:
+        return "instance"
+    if "storageaccounts" in t or "/disks" in t:
+        return "storage"
+    if "sql/" in t or "database" in t or "postgresql" in t or "mysql" in t or "mariadb" in t:
+        return "database"
+    if "network/" in t or "loadbalancers" in t or "publicipaddresses" in t or "applicationgateways" in t:
+        return "networking"
+    if "blob" in t:
+        return "object_storage"
+    return "other"
+
+
+def _estimate_azure_resource_cost_monthly(resource):
+    meta = resource.metadata or {}
+    override = meta.get("estimated_monthly_usd")
+    if override is not None:
+        try:
+            return float(override), "metadata_override"
+        except Exception:
+            pass
+    if resource.resource_type == "storage":
+        rate = float(os.getenv("ACTMON_AZURE_STORAGE_GB_MONTH", "0.08"))
+        return max(float(resource.size_gb or 0), 0.0) * rate, f"storage_rate_{rate}/gb"
+    if resource.resource_type == "object_storage":
+        rate = float(os.getenv("ACTMON_AZURE_OBJECT_STORAGE_GB_MONTH", "0.02"))
+        return max(float(resource.size_gb or 0), 0.0) * rate, f"object_storage_rate_{rate}/gb"
+    if resource.resource_type == "database":
+        return float(os.getenv("ACTMON_AZURE_DATABASE_DEFAULT_MONTH", "280")), "database_default_rate"
+    if resource.resource_type == "networking":
+        return float(os.getenv("ACTMON_AZURE_NETWORK_DEFAULT_MONTH", "12")), "network_default_rate"
+    if resource.resource_type == "instance":
+        return float(os.getenv("ACTMON_AZURE_INSTANCE_DEFAULT_MONTH", "65")), "instance_default_rate"
+    return float(os.getenv("ACTMON_AZURE_OTHER_DEFAULT_MONTH", "10")), "other_default_rate"
+
+
+def _azure_auto_discover(account):
+    if account.provider != "Azure":
+        raise RuntimeError("Azure discovery can run only for Azure provider accounts.")
+    clients = _build_azure_clients_from_account(account)
+    subscription_id = clients["subscription_id"]
+    resource_client = clients["resource_client"]
+
+    AzureResource.objects.filter(cloud_account=account).delete()
+    counters = {
+        "subscription_id": subscription_id,
+        "resources": 0,
+        "instances": 0,
+        "storage": 0,
+        "database": 0,
+        "networking": 0,
+        "object_storage": 0,
+        "other": 0,
+        "regions": set(),
+    }
+
+    for res in resource_client.resources.list():
+        rtype = _classify_azure_resource_type(getattr(res, "type", ""))
+        region = str(getattr(res, "location", "") or "").strip()
+        rg_name = ""
+        rid = str(getattr(res, "id", "") or "")
+        if rid:
+            parts = [p for p in rid.split("/") if p]
+            try:
+                rg_idx = parts.index("resourceGroups")
+                rg_name = parts[rg_idx + 1]
+            except Exception:
+                rg_name = ""
+        AzureResource.objects.create(
+            cloud_account=account,
+            subscription_id=subscription_id,
+            resource_group=rg_name,
+            region=region,
+            service_name=str(getattr(res, "type", "") or "").split("/")[0],
+            resource_type=rtype,
+            resource_name=str(getattr(res, "name", "") or rid),
+            resource_id=rid,
+            lifecycle_state="UNKNOWN",
+            shape_or_tier=str((getattr(res, "sku", None) or {}).get("name") if isinstance(getattr(res, "sku", None), dict) else ""),
+            size_gb=0,
+            metadata={
+                "kind": getattr(res, "kind", None),
+                "resource_type_full": getattr(res, "type", ""),
+                "tags": getattr(res, "tags", None),
+            },
+        )
+        counters["resources"] += 1
+        counter_key = "instances" if rtype == "instance" else rtype
+        counters[counter_key] += 1
+        if region:
+            counters["regions"].add(region)
+
+    counters["regions_count"] = len(counters["regions"])
+    counters["regions"] = sorted(counters["regions"])
+    return counters
+
+
+def _fetch_azure_actual_cost_by_service(account, start_utc, end_utc):
+    try:
+        from azure.identity import ClientSecretCredential
+        from azure.mgmt.costmanagement import CostManagementClient
+    except Exception as ex:
+        raise RuntimeError(f"Azure Cost Management SDK not available: {ex}")
+
+    tenant_id = (account.azure_tenant_id or "").strip()
+    subscription_id = (account.azure_subscription_id or "").strip()
+    client_id = (account.azure_client_id or "").strip()
+    client_secret = (account.azure_client_secret or "").strip()
+    if not tenant_id or not subscription_id or not client_id or not client_secret:
+        raise RuntimeError("Missing Azure credentials for cost API.")
+
+    credential = ClientSecretCredential(tenant_id=tenant_id, client_id=client_id, client_secret=client_secret)
+    client = CostManagementClient(credential=credential)
+    scope = f"/subscriptions/{subscription_id}"
+    time_from = start_utc.date().isoformat()
+    time_to = end_utc.date().isoformat()
+    query = {
+        "type": "ActualCost",
+        "timeframe": "Custom",
+        "time_period": {"from": time_from, "to": time_to},
+        "dataset": {
+            "granularity": "None",
+            "aggregation": {"totalCost": {"name": "Cost", "function": "Sum"}},
+            "grouping": [
+                {"type": "Dimension", "name": "ServiceName"},
+                {"type": "Dimension", "name": "ResourceLocation"},
+            ],
+        },
+    }
+    try:
+        result = client.query.usage(scope=scope, parameters=query)
+    except Exception as ex:
+        raise RuntimeError(f"Azure Cost API query failed: {ex}")
+
+    columns = [str(getattr(c, "name", "") or "") for c in (result.columns or [])]
+    idx_service = columns.index("ServiceName") if "ServiceName" in columns else None
+    idx_region = columns.index("ResourceLocation") if "ResourceLocation" in columns else None
+    idx_cost = columns.index("Cost") if "Cost" in columns else None
+    merged = defaultdict(float)
+    for row in (result.rows or []):
+        service = str(row[idx_service]) if idx_service is not None and idx_service < len(row) else "Unknown Service"
+        region = str(row[idx_region]) if idx_region is not None and idx_region < len(row) else "Unknown Region"
+        amount = float(row[idx_cost]) if idx_cost is not None and idx_cost < len(row) else 0.0
+        merged[(service, region)] += amount
+    rows = [{"service": s, "region": r, "amount": a, "currency": "USD"} for (s, r), a in merged.items()]
+    rows.sort(key=lambda x: x["amount"], reverse=True)
+    return {"rows": rows, "currency": "USD", "total": sum(x["amount"] for x in rows), "start": start_utc, "end": end_utc}
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def azure_cloud_register(request):
+    message = ""
+    error = ""
+    if request.method == "POST":
+        action = (request.POST.get("action") or "").strip()
+        try:
+            if action == "register_account":
+                account_name = (request.POST.get("account_name") or "").strip()
+                region = (request.POST.get("region") or "").strip()
+                environment = (request.POST.get("environment") or "Development").strip()
+                auth_mode = (request.POST.get("auth_mode") or "Service Principal").strip()
+                azure_tenant_id = (request.POST.get("azure_tenant_id") or "").strip()
+                azure_subscription_id = (request.POST.get("azure_subscription_id") or "").strip()
+                azure_client_id = (request.POST.get("azure_client_id") or "").strip()
+                azure_client_secret = (request.POST.get("azure_client_secret") or "").strip()
+                auto_discover = (request.POST.get("auto_discover_azure") or "1") == "1"
+                notes = (request.POST.get("notes") or "").strip()
+                if not account_name:
+                    raise ValueError("Account Name is required.")
+                if not azure_tenant_id or not azure_subscription_id or not azure_client_id or not azure_client_secret:
+                    raise ValueError("Tenant ID, Subscription ID, Client ID, and Client Secret are required.")
+                acc = CloudAccount.objects.create(
+                    provider="Azure",
+                    account_name=account_name,
+                    tenant_identifier=azure_subscription_id,
+                    region=region,
+                    environment=environment if environment in {"Production", "UAT", "Development"} else "Development",
+                    auth_mode=auth_mode,
+                    azure_tenant_id=azure_tenant_id,
+                    azure_subscription_id=azure_subscription_id,
+                    azure_client_id=azure_client_id,
+                    azure_client_secret=azure_client_secret,
+                    notes=notes,
+                    is_active=True,
+                )
+                message = "Azure account registered."
+                if auto_discover:
+                    try:
+                        d = _azure_auto_discover(acc)
+                        message += (
+                            f" Auto-discovered resources={d['resources']}, regions={d['regions_count']}, "
+                            f"instances={d['instances']}, storage={d['storage']}, databases={d['database']}, networking={d['networking']}."
+                        )
+                    except Exception as discover_ex:
+                        error = f"Auto-discovery failed: {discover_ex}"
+            elif action == "sync_account":
+                cloud_account_id = int(request.POST.get("cloud_account_id") or 0)
+                if not cloud_account_id:
+                    raise ValueError("Cloud account is required for sync.")
+                acc = CloudAccount.objects.get(id=cloud_account_id, provider="Azure")
+                d = _azure_auto_discover(acc)
+                message = (
+                    f"Discovery completed for {acc.account_name}: resources={d['resources']}, regions={d['regions_count']}, "
+                    f"instances={d['instances']}, storage={d['storage']}, databases={d['database']}, networking={d['networking']}."
+                )
+            elif action == "update_account_credentials":
+                cloud_account_id = int(request.POST.get("cloud_account_id") or 0)
+                if not cloud_account_id:
+                    raise ValueError("Cloud account is required.")
+                acc = CloudAccount.objects.get(id=cloud_account_id, provider="Azure")
+                acc.account_name = (request.POST.get("account_name") or acc.account_name).strip() or acc.account_name
+                acc.region = (request.POST.get("region") or acc.region).strip()
+                acc.environment = (request.POST.get("environment") or acc.environment).strip()
+                if acc.environment not in {"Production", "UAT", "Development"}:
+                    acc.environment = "Development"
+                acc.auth_mode = (request.POST.get("auth_mode") or "Service Principal").strip() or "Service Principal"
+                acc.azure_tenant_id = (request.POST.get("azure_tenant_id") or "").strip()
+                acc.azure_subscription_id = (request.POST.get("azure_subscription_id") or "").strip()
+                acc.azure_client_id = (request.POST.get("azure_client_id") or "").strip()
+                acc.azure_client_secret = (request.POST.get("azure_client_secret") or "").strip()
+                acc.tenant_identifier = acc.azure_subscription_id
+                acc.notes = (request.POST.get("notes") or "").strip()
+                acc.is_active = (request.POST.get("is_active") or "1") == "1"
+                acc.save()
+                message = f"Updated Azure credentials for account '{acc.account_name}'."
+                if (request.POST.get("auto_discover_azure") or "1") == "1":
+                    try:
+                        d = _azure_auto_discover(acc)
+                        message += (
+                            f" Discovery done: resources={d['resources']}, regions={d['regions_count']}, "
+                            f"instances={d['instances']}, storage={d['storage']}, databases={d['database']}, networking={d['networking']}."
+                        )
+                    except Exception as discover_ex:
+                        error = f"Credential update saved, but auto-discovery failed: {discover_ex}"
+            elif action == "delete_account":
+                cloud_account_id = int(request.POST.get("cloud_account_id") or 0)
+                confirm_text = (request.POST.get("confirm_text") or "").strip().upper()
+                if not cloud_account_id:
+                    raise ValueError("Cloud account is required.")
+                if confirm_text != "DELETE":
+                    raise ValueError("Type DELETE to confirm account deletion.")
+                acc = CloudAccount.objects.get(id=cloud_account_id, provider="Azure")
+                account_name = acc.account_name
+                acc.delete()
+                message = f"Deleted Azure account '{account_name}'."
+        except Exception as ex:
+            error = str(ex)
+
+    accounts = CloudAccount.objects.filter(provider="Azure").order_by("account_name")
+    context = {
+        "message": message,
+        "error": error,
+        "accounts": accounts,
+        "required_items": [
+            "Tenant ID (Directory ID)",
+            "Subscription ID",
+            "Client ID (App Registration)",
+            "Client Secret",
+            "Optional: Default Region",
+        ],
+    }
+    return render(request, "azure_cloud_register.html", context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def azure_cloud_inventory(request):
+    accounts = CloudAccount.objects.filter(provider="Azure").order_by("account_name")
+    resources = AzureResource.objects.select_related("cloud_account").order_by(
+        "cloud_account__account_name", "region", "resource_group", "resource_type", "resource_name"
+    )
+    context = {
+        "accounts": accounts,
+        "resources": resources,
+        "counts": {
+            "accounts": accounts.count(),
+            "regions": AzureResource.objects.values("region").distinct().count(),
+            "instances": AzureResource.objects.filter(resource_type="instance").count(),
+            "storage": AzureResource.objects.filter(resource_type="storage").count(),
+            "databases": AzureResource.objects.filter(resource_type="database").count(),
+            "networking": AzureResource.objects.filter(resource_type="networking").count(),
+            "object_storage": AzureResource.objects.filter(resource_type="object_storage").count(),
+            "other": AzureResource.objects.filter(resource_type="other").count(),
+        },
+    }
+    return render(request, "azure_cloud_inventory.html", context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def azure_cloud_cost_dashboard(request):
+    account_id = (request.GET.get("account_id") or "").strip()
+    selected_region = (request.GET.get("region") or "").strip()
+    auto_sync = (request.GET.get("auto_sync") or "").strip() == "1"
+    actual_cost = (request.GET.get("actual_cost") or "").strip() == "1"
+    period_key = (request.GET.get("cost_period") or "last_30_days").strip()
+    cost_window = _resolve_cost_window(period_key)
+    period_factor = float(cost_window["days"]) / 30.0
+
+    table_type = (request.GET.get("table_type") or "all").strip().lower()
+    table_state = (request.GET.get("table_state") or "all").strip().lower()
+    table_cost = (request.GET.get("table_cost") or "all").strip().lower()
+    valid_type_filters = {"all", "instance", "storage", "database", "networking", "object_storage", "other"}
+    valid_state_filters = {"all", "running", "stopped"}
+    valid_cost_filters = {"all", "zero", "non_zero"}
+    if table_type not in valid_type_filters:
+        table_type = "all"
+    if table_state not in valid_state_filters:
+        table_state = "all"
+    if table_cost not in valid_cost_filters:
+        table_cost = "all"
+
+    sync_messages = []
+    sync_errors = []
+    if auto_sync:
+        targets = CloudAccount.objects.filter(provider="Azure", is_active=True)
+        if account_id.isdigit():
+            targets = targets.filter(id=int(account_id))
+        for acc in targets:
+            try:
+                d = _azure_auto_discover(acc)
+                sync_messages.append(
+                    f"{acc.account_name}: resources={d['resources']}, regions={d['regions_count']}, "
+                    f"instances={d['instances']}, storage={d['storage']}, databases={d['database']}, networking={d['networking']}."
+                )
+            except Exception as ex:
+                sync_errors.append(f"{acc.account_name}: {ex}")
+
+    resources_qs = AzureResource.objects.select_related("cloud_account").all()
+    if account_id.isdigit():
+        resources_qs = resources_qs.filter(cloud_account_id=int(account_id))
+    if selected_region:
+        resources_qs = resources_qs.filter(region__iexact=selected_region)
+
+    def _is_stopped(state_text):
+        s = str(state_text or "").upper()
+        return s in {"STOPPED", "STOPPING", "DEALLOCATED", "TERMINATED"}
+
+    rows = []
+    by_account = defaultdict(float)
+    by_region = defaultdict(float)
+    by_type = defaultdict(float)
+    by_service = defaultdict(float)
+    by_group = defaultdict(float)
+    total_monthly = total_instance = total_storage = total_database = total_networking = total_object_storage = total_other = 0.0
+
+    for r in resources_qs:
+        cost, source = _estimate_azure_resource_cost_monthly(r)
+        cost = float(max(cost, 0.0))
+        total_monthly += cost
+        by_account[(r.cloud_account_id, r.cloud_account.account_name)] += cost
+        by_region[r.region or "Unknown Region"] += cost
+        by_type[r.resource_type] += cost
+        by_service[r.service_name or "Unknown Service"] += cost
+        by_group[r.resource_group or "(no-resource-group)"] += cost
+        if r.resource_type == "instance":
+            total_instance += cost
+        elif r.resource_type == "storage":
+            total_storage += cost
+        elif r.resource_type == "database":
+            total_database += cost
+        elif r.resource_type == "networking":
+            total_networking += cost
+        elif r.resource_type == "object_storage":
+            total_object_storage += cost
+        else:
+            total_other += cost
+        rows.append({"resource": r, "monthly_cost": cost, "cost_source": source})
+
+    def _matches(row_obj):
+        res = row_obj["resource"]
+        if table_type != "all" and res.resource_type != table_type:
+            return False
+        if table_state == "running" and _is_stopped(res.lifecycle_state):
+            return False
+        if table_state == "stopped" and not _is_stopped(res.lifecycle_state):
+            return False
+        c = float(row_obj.get("monthly_cost") or 0.0)
+        if table_cost == "zero" and c > 0:
+            return False
+        if table_cost == "non_zero" and c <= 0:
+            return False
+        return True
+
+    rows.sort(key=lambda x: x["monthly_cost"], reverse=True)
+    filtered_rows = [x for x in rows if _matches(x)]
+    filtered_rows.sort(key=lambda x: x["monthly_cost"], reverse=True)
+
+    top_accounts = sorted(
+        [{"id": k[0], "name": k[1], "monthly_cost": v, "period_cost": v * period_factor} for k, v in by_account.items()],
+        key=lambda x: x["monthly_cost"], reverse=True
+    )
+    top_regions = sorted(
+        [{"name": k, "monthly_cost": v, "period_cost": v * period_factor} for k, v in by_region.items()],
+        key=lambda x: x["monthly_cost"], reverse=True
+    )
+    by_service_rows = sorted(
+        [{"name": k, "monthly_cost": v, "period_cost": v * period_factor} for k, v in by_service.items()],
+        key=lambda x: x["monthly_cost"], reverse=True
+    )
+    by_group_rows = sorted(
+        [{"name": k, "monthly_cost": v, "period_cost": v * period_factor} for k, v in by_group.items()],
+        key=lambda x: x["monthly_cost"], reverse=True
+    )[:30]
+
+    stopped_no_cost_rows = [r for r in rows if r["resource"].resource_type == "instance" and _is_stopped(r["resource"].lifecycle_state) and r["monthly_cost"] <= 0]
+    stopped_billed_rows = [r for r in rows if r["resource"].resource_type == "instance" and _is_stopped(r["resource"].lifecycle_state) and r["monthly_cost"] > 0]
+
+    actual_cost_rows = []
+    actual_cost_total = None
+    actual_cost_currency = "USD"
+    actual_cost_errors = []
+    actual_cost_window = ""
+    if actual_cost:
+        targets = CloudAccount.objects.filter(provider="Azure")
+        if account_id.isdigit():
+            targets = targets.filter(id=int(account_id))
+        merged = defaultdict(float)
+        for acc in targets:
+            try:
+                result = _fetch_azure_actual_cost_by_service(acc, cost_window["start_utc"], cost_window["end_utc"])
+                for row in result["rows"]:
+                    rgn = str(row.get("region") or "Unknown Region")
+                    if selected_region and rgn.lower() != selected_region.lower():
+                        continue
+                    merged[(row["service"], rgn)] += float(row["amount"] or 0)
+                actual_cost_currency = result.get("currency") or actual_cost_currency
+            except Exception as ex:
+                actual_cost_errors.append(f"{acc.account_name}: {ex}")
+        actual_cost_rows = sorted(
+            [{"service": k[0], "region": k[1], "amount": v, "currency": actual_cost_currency} for k, v in merged.items()],
+            key=lambda x: x["amount"], reverse=True
+        )
+        actual_cost_total = sum(x["amount"] for x in actual_cost_rows)
+        actual_cost_window = f"{local_label(cost_window['start_utc'], '%Y-%m-%d')} to {local_label(cost_window['end_utc'], '%Y-%m-%d')}"
+
+    # AI-style forecasting and optimization heuristics for AWS scope
+    base_period_cost = total_monthly * period_factor
+    if actual_cost_total is not None and actual_cost_total > 0:
+        base_period_cost = float(actual_cost_total)
+    daily_cost = base_period_cost / max(float(cost_window["days"]), 1.0)
+    normalized_monthly_cost = daily_cost * 30.0
+    top_service_share = 0.0
+    if by_service_rows and total_monthly > 0:
+        top_service_share = float(by_service_rows[0]["monthly_cost"] / max(total_monthly, 1e-9))
+    storage_share = (total_storage / max(total_monthly, 1e-9)) if total_monthly > 0 else 0.0
+    db_share = (total_database / max(total_monthly, 1e-9)) if total_monthly > 0 else 0.0
+    risk_growth_pct = min(
+        18.0,
+        max(
+            2.0,
+            (top_service_share * 9.0)
+            + (2.0 if len(stopped_billed_rows) > 0 else 0.0)
+            + (1.5 if storage_share > 0.35 else 0.0)
+            + (1.0 if db_share > 0.35 else 0.0),
+        ),
+    )
+    monthly_growth = risk_growth_pct / 100.0
+    forecast_rows = []
+    running = normalized_monthly_cost
+    for i in range(1, 7):
+        running = running * (1.0 + monthly_growth)
+        forecast_rows.append({"label": f"M+{i}", "projected_cost": running, "growth_pct": risk_growth_pct})
+    forecast_annual = sum(r["projected_cost"] for r in forecast_rows[:6]) + (forecast_rows[-1]["projected_cost"] * 6 if forecast_rows else 0.0)
+
+    stopped_billed_monthly = sum(float(r.get("monthly_cost") or 0.0) for r in stopped_billed_rows)
+    top3_monthly = sum(float(x.get("monthly_cost") or 0.0) for x in filtered_rows[:3])
+    potential_savings_monthly = 0.0
+    ai_recommendations = []
+    if stopped_billed_monthly > 0:
+        save = stopped_billed_monthly * 0.70
+        potential_savings_monthly += save
+        ai_recommendations.append({
+            "severity": "High",
+            "area": "Stopped But Billed",
+            "insight": f"{len(stopped_billed_rows)} stopped instance(s) still incur ~${stopped_billed_monthly:,.2f}/month.",
+            "action": "Delete idle compute dependencies (EBS, EIP, snapshots) and cleanup unused reservations.",
+            "saving_estimate": save,
+        })
+    if storage_share > 0.35:
+        save = total_storage * 0.18
+        potential_savings_monthly += save
+        ai_recommendations.append({
+            "severity": "Medium",
+            "area": "Storage Heavy Mix",
+            "insight": f"Storage is {storage_share * 100:.1f}% of monthly cost.",
+            "action": "Apply lifecycle rules, move cold data to infrequent/archival tiers, and delete unattached volumes.",
+            "saving_estimate": save,
+        })
+    if top_service_share > 0.55:
+        save = top3_monthly * 0.12
+        potential_savings_monthly += save
+        top_service_name = by_service_rows[0]["name"] if by_service_rows else "Top service"
+        ai_recommendations.append({
+            "severity": "Medium",
+            "area": "Service Concentration",
+            "insight": f"{top_service_name} dominates at {top_service_share * 100:.1f}% of monthly scope cost.",
+            "action": "Right-size top resources and schedule non-critical workloads to reduce runtime hours.",
+            "saving_estimate": save,
+        })
+    if db_share > 0.35:
+        save = total_database * 0.10
+        potential_savings_monthly += save
+        ai_recommendations.append({
+            "severity": "Medium",
+            "area": "Database Spend",
+            "insight": f"Database contributes {db_share * 100:.1f}% of monthly scope cost.",
+            "action": "Tune DB classes/storage/autoscaling and review backup retention policy.",
+            "saving_estimate": save,
+        })
+    if not ai_recommendations:
+        ai_recommendations.append({
+            "severity": "Info",
+            "area": "Stable Cost Profile",
+            "insight": "No strong cost outlier in selected scope.",
+            "action": "Track forecast vs actual weekly and tune top 5 resources by trend.",
+            "saving_estimate": 0.0,
+        })
+
+    def _rec_resource_hint(area_name):
+        if area_name == "Stopped But Billed":
+            src = stopped_billed_rows
+        elif area_name == "Storage Heavy Mix":
+            src = [x for x in filtered_rows if x["resource"].resource_type == "storage"]
+        elif area_name in {"Service Concentration", "Cost Concentration"}:
+            src = filtered_rows
+        elif area_name == "Database Spend":
+            src = [x for x in filtered_rows if x["resource"].resource_type == "database"]
+        else:
+            src = filtered_rows
+        top_names = [x["resource"].resource_name for x in sorted(src, key=lambda y: float(y.get("monthly_cost") or 0), reverse=True)[:3]]
+        if not top_names:
+            return "No specific resource identified"
+        if len(src) > len(top_names):
+            return f"{', '.join(top_names)} (+{len(src) - len(top_names)} more)"
+        return ", ".join(top_names)
+
+    for rec in ai_recommendations:
+        rec["affected_resources"] = _rec_resource_hint(rec.get("area"))
+
+    ai_targets = []
+    for row in filtered_rows[:8]:
+        monthly = float(row.get("monthly_cost") or 0.0)
+        if monthly <= 0:
+            continue
+        r = row["resource"]
+        hint = "Review rightsizing"
+        if r.resource_type == "instance":
+            hint = "Check instance family/size, schedule, and savings plan fit"
+        elif r.resource_type == "storage":
+            hint = "Tune storage tier/lifecycle and cleanup unattached volumes"
+        elif r.resource_type == "database":
+            hint = "Tune DB class/storage/autoscaling"
+        ai_targets.append({
+            "resource_name": r.resource_name,
+            "service": r.service_name or "-",
+            "resource_group": r.cloud_account.account_name,
+            "region": r.region or "-",
+            "monthly_cost": monthly,
+            "optimization_hint": hint,
+            "possible_reduction_pct": 8 if r.resource_type in {"instance", "database"} else 12,
+        })
+
+    period_total_value = total_monthly * period_factor
+
+    # AI-style forecasting and optimization heuristics based on selected scope
+    base_period_cost = period_total_value
+    if actual_cost_total is not None and actual_cost_total > 0:
+        base_period_cost = float(actual_cost_total)
+    daily_cost = base_period_cost / max(float(cost_window["days"]), 1.0)
+    normalized_monthly_cost = daily_cost * 30.0
+    top_service_share = 0.0
+    if by_service_rows and total_monthly > 0:
+        top_service_share = float(by_service_rows[0]["monthly_cost"] / max(total_monthly, 1e-9))
+    storage_share = (total_storage / max(total_monthly, 1e-9)) if total_monthly > 0 else 0.0
+    db_share = (total_database / max(total_monthly, 1e-9)) if total_monthly > 0 else 0.0
+    risk_growth_pct = min(
+        18.0,
+        max(
+            2.0,
+            (top_service_share * 9.0)
+            + (2.0 if len(stopped_billed_rows) > 0 else 0.0)
+            + (1.5 if storage_share > 0.35 else 0.0)
+            + (1.0 if db_share > 0.35 else 0.0),
+        ),
+    )
+    monthly_growth = risk_growth_pct / 100.0
+    forecast_rows = []
+    running = normalized_monthly_cost
+    for i in range(1, 7):
+        running = running * (1.0 + monthly_growth)
+        forecast_rows.append(
+            {
+                "label": f"M+{i}",
+                "projected_cost": running,
+                "growth_pct": risk_growth_pct,
+            }
+        )
+    forecast_annual = sum(r["projected_cost"] for r in forecast_rows[:6]) + (forecast_rows[-1]["projected_cost"] * 6 if forecast_rows else 0.0)
+
+    stopped_billed_monthly = sum(float(r.get("monthly_cost") or 0.0) for r in stopped_billed_rows)
+    top3_monthly = sum(float(x.get("monthly_cost") or 0.0) for x in filtered_rows[:3])
+    potential_savings_monthly = 0.0
+    ai_recommendations = []
+
+    if stopped_billed_monthly > 0:
+        save = stopped_billed_monthly * 0.70
+        potential_savings_monthly += save
+        ai_recommendations.append({
+            "severity": "High",
+            "area": "Stopped But Billed",
+            "insight": f"{len(stopped_billed_rows)} stopped instance(s) still incur ~${stopped_billed_monthly:,.2f}/month.",
+            "action": "Deallocate/delete idle compute, detach unused disks/public IPs, validate backup retention.",
+            "saving_estimate": save,
+        })
+    if storage_share > 0.35:
+        save = total_storage * 0.18
+        potential_savings_monthly += save
+        ai_recommendations.append({
+            "severity": "Medium",
+            "area": "Storage Heavy Mix",
+            "insight": f"Storage is {storage_share * 100:.1f}% of monthly cost.",
+            "action": "Move cold data to archive tiers, delete unattached disks, enforce snapshot lifecycle.",
+            "saving_estimate": save,
+        })
+    if top_service_share > 0.55:
+        save = top3_monthly * 0.12
+        potential_savings_monthly += save
+        top_service_name = by_service_rows[0]["name"] if by_service_rows else "Top service"
+        ai_recommendations.append({
+            "severity": "Medium",
+            "area": "Service Concentration",
+            "insight": f"{top_service_name} dominates at {top_service_share * 100:.1f}% of monthly scope cost.",
+            "action": "Right-size top resources and schedule non-critical workloads to reduce peak capacity.",
+            "saving_estimate": save,
+        })
+    if db_share > 0.35:
+        save = total_database * 0.10
+        potential_savings_monthly += save
+        ai_recommendations.append({
+            "severity": "Medium",
+            "area": "Database Spend",
+            "insight": f"Database contributes {db_share * 100:.1f}% of monthly scope cost.",
+            "action": "Review DB SKU/compute tier, autopause options, and storage redundancy settings.",
+            "saving_estimate": save,
+        })
+    if not ai_recommendations:
+        ai_recommendations.append({
+            "severity": "Info",
+            "area": "Stable Cost Profile",
+            "insight": "No strong cost outlier in selected scope.",
+            "action": "Track forecast vs. actual weekly and tune top 5 resources by month-over-month growth.",
+            "saving_estimate": 0.0,
+        })
+
+    def _rec_resource_hint(area_name):
+        if area_name == "Stopped But Billed":
+            src = stopped_billed_rows
+        elif area_name == "Storage Heavy Mix":
+            src = [x for x in filtered_rows if x["resource"].resource_type == "storage"]
+        elif area_name in {"Service Concentration", "Cost Concentration"}:
+            src = filtered_rows
+        elif area_name == "Database Spend":
+            src = [x for x in filtered_rows if x["resource"].resource_type == "database"]
+        else:
+            src = filtered_rows
+        top_names = [x["resource"].resource_name for x in sorted(src, key=lambda y: float(y.get("monthly_cost") or 0), reverse=True)[:3]]
+        if not top_names:
+            return "No specific resource identified"
+        if len(src) > len(top_names):
+            return f"{', '.join(top_names)} (+{len(src) - len(top_names)} more)"
+        return ", ".join(top_names)
+
+    for rec in ai_recommendations:
+        rec["affected_resources"] = _rec_resource_hint(rec.get("area"))
+
+    ai_targets = []
+    for row in filtered_rows[:8]:
+        monthly = float(row.get("monthly_cost") or 0.0)
+        if monthly <= 0:
+            continue
+        r = row["resource"]
+        hint = "Review rightsizing"
+        if r.resource_type == "instance":
+            hint = "Check VM size, uptime schedule, and reservation options"
+        elif r.resource_type == "storage":
+            hint = "Review tier/lifecycle and unattached volumes"
+        elif r.resource_type == "database":
+            hint = "Tune DB tier/compute and backup redundancy"
+        ai_targets.append({
+            "resource_name": r.resource_name,
+            "service": r.service_name or "-",
+            "resource_group": r.resource_group or "-",
+            "region": r.region or "-",
+            "monthly_cost": monthly,
+            "optimization_hint": hint,
+            "possible_reduction_pct": 8 if r.resource_type in {"instance", "database"} else 12,
+        })
+
+    selected_account_id = int(account_id) if account_id.isdigit() else None
+    selected_account = CloudAccount.objects.filter(id=selected_account_id, provider="Azure").first() if selected_account_id else None
+    accounts = CloudAccount.objects.filter(provider="Azure").order_by("account_name")
+    context = {
+        "accounts": accounts,
+        "selected_account_id": selected_account_id,
+        "selected_account": selected_account,
+        "selected_region": selected_region,
+        "cost_period_key": cost_window["key"],
+        "cost_period_label": cost_window["label"],
+        "cost_days": cost_window["days"],
+        "table_type": table_type,
+        "table_state": table_state,
+        "table_cost": table_cost,
+        "top_accounts": top_accounts,
+        "top_regions": top_regions,
+        "by_service_rows": by_service_rows,
+        "by_group_rows": by_group_rows,
+        "by_type": [{"name": k, "monthly_cost": v} for k, v in sorted(by_type.items())],
+        "total_monthly": total_monthly,
+        "annual_run_rate": total_monthly * 12.0,
+        "period_total": total_monthly * period_factor,
+        "period_instance": total_instance * period_factor,
+        "period_storage": total_storage * period_factor,
+        "period_database": total_database * period_factor,
+        "period_networking": total_networking * period_factor,
+        "period_object_storage": total_object_storage * period_factor,
+        "period_other": total_other * period_factor,
+        "ai_base_period_cost": base_period_cost,
+        "ai_daily_cost": daily_cost,
+        "ai_normalized_monthly": normalized_monthly_cost,
+        "ai_risk_growth_pct": risk_growth_pct,
+        "ai_forecast_rows": forecast_rows,
+        "ai_forecast_annual": forecast_annual,
+        "ai_recommendations": ai_recommendations,
+        "ai_targets": ai_targets,
+        "ai_potential_savings_monthly": potential_savings_monthly,
+        "resource_rows_full": filtered_rows[:500],
+        "top_resources": filtered_rows[:20],
+        "resource_count": len(rows),
+        "filtered_resource_count": len(filtered_rows),
+        "stopped_no_cost_rows": stopped_no_cost_rows[:200],
+        "stopped_billed_rows": stopped_billed_rows[:200],
+        "sync_messages": sync_messages,
+        "sync_errors": sync_errors,
+        "actual_cost": actual_cost,
+        "actual_cost_rows": actual_cost_rows,
+        "actual_cost_total": actual_cost_total,
+        "actual_cost_currency": actual_cost_currency,
+        "actual_cost_window": actual_cost_window,
+        "actual_cost_errors": actual_cost_errors,
+        "no_discovery_data": len(rows) == 0,
+    }
+    return render(request, "azure_cloud_cost.html", context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def oracle_cloud_register(request):
+    message = ""
+    error = ""
+
+    if request.method == "POST":
+        action = (request.POST.get("action") or "").strip()
+        try:
+            if action == "register_account":
+                account_name = (request.POST.get("account_name") or "").strip()
+                tenant_identifier = (request.POST.get("tenant_identifier") or "").strip()
+                region = (request.POST.get("region") or "").strip()
+                environment = (request.POST.get("environment") or "Development").strip()
+                auth_mode = (request.POST.get("auth_mode") or "API Key").strip()
+                oci_user_ocid = (request.POST.get("oci_user_ocid") or "").strip()
+                oci_fingerprint = (request.POST.get("oci_fingerprint") or "").strip()
+                oci_private_key_path = (request.POST.get("oci_private_key_path") or "").strip()
+                oci_private_key_content = (request.POST.get("oci_private_key_content") or "").strip()
+                oci_passphrase = (request.POST.get("oci_passphrase") or "").strip()
+                auto_discover = (request.POST.get("auto_discover_oracle") or "1") == "1"
+                notes = (request.POST.get("notes") or "").strip()
+                if not account_name:
+                    raise ValueError("Account Name is required.")
+                account = CloudAccount.objects.create(
+                    provider="Oracle",
+                    account_name=account_name,
+                    tenant_identifier=tenant_identifier,
+                    region=region,
+                    environment=environment if environment in {"Production", "UAT", "Development"} else "Development",
+                    auth_mode=auth_mode,
+                    oci_user_ocid=oci_user_ocid,
+                    oci_fingerprint=oci_fingerprint,
+                    oci_private_key_path=oci_private_key_path,
+                    oci_private_key_content=oci_private_key_content,
+                    oci_passphrase=oci_passphrase,
+                    notes=notes,
+                    is_active=True,
+                )
+                message = "Oracle cloud account registered."
+                if auto_discover:
+                    try:
+                        d = _oracle_auto_discover(account)
+                        message += (
+                            f" Auto-discovered tenancy '{d['tenancy']}', compartments={d['compartments']}, "
+                            f"instances={d['instances']}, storage={d['storage']}, databases={d['databases']}, networking={d['networking']}, regions={d['regions_scanned']}."
+                        )
+                        if account.region:
+                            message += f" Region auto-set to '{account.region}'."
+                    except Exception as discover_ex:
+                        error = f"Auto-discovery failed: {discover_ex}"
+            elif action == "add_tenancy":
+                cloud_account_id = int(request.POST.get("cloud_account_id") or 0)
+                tenancy_name = (request.POST.get("tenancy_name") or "").strip()
+                tenancy_ocid = (request.POST.get("tenancy_ocid") or "").strip()
+                home_region = (request.POST.get("home_region") or "").strip()
+                auto_discover = (request.POST.get("auto_discover_oracle") or "1") == "1"
+                if not cloud_account_id or not tenancy_name:
+                    raise ValueError("Cloud account and tenancy name are required.")
+                acc = CloudAccount.objects.get(id=cloud_account_id, provider="Oracle")
+                tenancy_obj = OracleTenancy.objects.create(
+                    cloud_account=acc,
+                    tenancy_name=tenancy_name,
+                    tenancy_ocid=tenancy_ocid,
+                    home_region=home_region,
+                )
+                message = "Tenancy added."
+                if auto_discover and tenancy_ocid:
+                    try:
+                        d = _oracle_auto_discover(acc, tenancy_obj=tenancy_obj)
+                        message += (
+                            f" Auto-discovered compartments={d['compartments']}, instances={d['instances']}, "
+                            f"storage={d['storage']}, databases={d['databases']}, networking={d['networking']}, regions={d['regions_scanned']}."
+                        )
+                        if acc.region:
+                            message += f" Region auto-set to '{acc.region}'."
+                    except Exception as discover_ex:
+                        error = f"Auto-discovery failed: {discover_ex}"
+            elif action == "add_compartment":
+                tenancy_id = int(request.POST.get("tenancy_id") or 0)
+                compartment_name = (request.POST.get("compartment_name") or "").strip()
+                compartment_ocid = (request.POST.get("compartment_ocid") or "").strip()
+                parent_compartment = (request.POST.get("parent_compartment") or "root").strip()
+                lifecycle_state = (request.POST.get("lifecycle_state") or "ACTIVE").strip()
+                if not tenancy_id or not compartment_name:
+                    raise ValueError("Tenancy and compartment name are required.")
+                tenancy = OracleTenancy.objects.get(id=tenancy_id)
+                OracleCompartment.objects.create(
+                    tenancy=tenancy,
+                    compartment_name=compartment_name,
+                    compartment_ocid=compartment_ocid,
+                    parent_compartment=parent_compartment or "root",
+                    lifecycle_state=lifecycle_state or "ACTIVE",
+                )
+                message = "Compartment added."
+            elif action == "add_resource":
+                compartment_id = int(request.POST.get("compartment_id") or 0)
+                resource_type = (request.POST.get("resource_type") or "instance").strip()
+                resource_name = (request.POST.get("resource_name") or "").strip()
+                resource_ocid = (request.POST.get("resource_ocid") or "").strip()
+                lifecycle_state = (request.POST.get("resource_state") or "").strip()
+                shape_or_tier = (request.POST.get("shape_or_tier") or "").strip()
+                size_gb = float(request.POST.get("size_gb") or 0)
+                if not compartment_id or not resource_name:
+                    raise ValueError("Compartment and resource name are required.")
+                compartment = OracleCompartment.objects.get(id=compartment_id)
+                allowed_resource_types = {"instance", "storage", "database", "networking", "object_storage", "other"}
+                OracleResource.objects.create(
+                    compartment=compartment,
+                    resource_type=resource_type if resource_type in allowed_resource_types else "other",
+                    resource_name=resource_name,
+                    resource_ocid=resource_ocid,
+                    lifecycle_state=lifecycle_state or "RUNNING",
+                    shape_or_tier=shape_or_tier,
+                    size_gb=size_gb,
+                )
+                message = "Resource added."
+            elif action == "sync_account":
+                cloud_account_id = int(request.POST.get("cloud_account_id") or 0)
+                if not cloud_account_id:
+                    raise ValueError("Cloud account is required for sync.")
+                acc = CloudAccount.objects.get(id=cloud_account_id, provider="Oracle")
+                d = _oracle_auto_discover(acc)
+                message = (
+                    f"Discovery completed for {acc.account_name}: tenancy='{d['tenancy']}', compartments={d['compartments']}, "
+                    f"instances={d['instances']}, storage={d['storage']}, databases={d['databases']}, networking={d['networking']}, regions={d['regions_scanned']}."
+                )
+            elif action == "update_account_credentials":
+                cloud_account_id = int(request.POST.get("cloud_account_id") or 0)
+                if not cloud_account_id:
+                    raise ValueError("Cloud account is required.")
+                acc = CloudAccount.objects.get(id=cloud_account_id, provider="Oracle")
+                acc.account_name = (request.POST.get("account_name") or acc.account_name).strip() or acc.account_name
+                acc.tenant_identifier = (request.POST.get("tenant_identifier") or "").strip()
+                acc.region = (request.POST.get("region") or "").strip()
+                acc.environment = (request.POST.get("environment") or acc.environment).strip()
+                if acc.environment not in {"Production", "UAT", "Development"}:
+                    acc.environment = "Development"
+                acc.auth_mode = (request.POST.get("auth_mode") or acc.auth_mode).strip() or "API Key"
+                acc.oci_user_ocid = (request.POST.get("oci_user_ocid") or "").strip()
+                acc.oci_fingerprint = (request.POST.get("oci_fingerprint") or "").strip()
+                acc.oci_private_key_path = (request.POST.get("oci_private_key_path") or "").strip()
+                acc.oci_private_key_content = (request.POST.get("oci_private_key_content") or "").strip()
+                acc.oci_passphrase = (request.POST.get("oci_passphrase") or "").strip()
+                acc.notes = (request.POST.get("notes") or "").strip()
+                acc.is_active = (request.POST.get("is_active") or "1") == "1"
+                acc.save()
+                message = f"Updated credentials for account '{acc.account_name}'."
+                if (request.POST.get("auto_discover_oracle") or "1") == "1":
+                    try:
+                        d = _oracle_auto_discover(acc)
+                        message += (
+                            f" Auto-discovered tenancy='{d['tenancy']}', compartments={d['compartments']}, "
+                            f"instances={d['instances']}, storage={d['storage']}, databases={d['databases']}, networking={d['networking']}, regions={d['regions_scanned']}."
+                        )
+                    except Exception as discover_ex:
+                        error = f"Credential update saved, but auto-discovery failed: {discover_ex}"
+            elif action == "delete_account":
+                cloud_account_id = int(request.POST.get("cloud_account_id") or 0)
+                confirm_text = (request.POST.get("confirm_text") or "").strip().upper()
+                if not cloud_account_id:
+                    raise ValueError("Cloud account is required.")
+                if confirm_text != "DELETE":
+                    raise ValueError("Type DELETE to confirm account deletion.")
+                acc = CloudAccount.objects.get(id=cloud_account_id, provider="Oracle")
+                tenancies_qs = OracleTenancy.objects.filter(cloud_account=acc)
+                tenancies_count = tenancies_qs.count()
+                compartments_count = OracleCompartment.objects.filter(tenancy__in=tenancies_qs).count()
+                resources_count = OracleResource.objects.filter(compartment__tenancy__in=tenancies_qs).count()
+                account_name = acc.account_name
+                # Cascades to tenancies -> compartments -> resources
+                acc.delete()
+                message = (
+                    f"Deleted account '{account_name}' and linked records: "
+                    f"tenancies={tenancies_count}, compartments={compartments_count}, resources={resources_count}."
+                )
+        except Exception as ex:
+            error = str(ex)
+
+    accounts = CloudAccount.objects.filter(provider="Oracle").order_by("account_name")
+    tenancies = OracleTenancy.objects.select_related("cloud_account").order_by("tenancy_name")
+    compartments = OracleCompartment.objects.select_related("tenancy").order_by("compartment_name")
+
+    context = {
+        "message": message,
+        "error": error,
+        "accounts": accounts,
+        "tenancies": tenancies,
+        "compartments": compartments,
+    }
+    return render(request, "oracle_cloud_register.html", context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def oracle_cloud_inventory(request):
+    tenancies = (
+        OracleTenancy.objects
+        .select_related("cloud_account")
+        .prefetch_related("compartments__resources")
+        .order_by("tenancy_name")
+    )
+    context = {
+        "tenancies": tenancies,
+        "counts": {
+            "tenancies": OracleTenancy.objects.count(),
+            "compartments": OracleCompartment.objects.count(),
+            "instances": OracleResource.objects.filter(resource_type="instance").count(),
+            "storage": OracleResource.objects.filter(resource_type="storage").count(),
+            "databases": OracleResource.objects.filter(resource_type="database").count(),
+            "networking": OracleResource.objects.filter(resource_type="networking").count(),
+            "object_storage": OracleResource.objects.filter(resource_type="object_storage").count(),
+            "other": OracleResource.objects.filter(resource_type="other").count(),
+        }
+    }
+    return render(request, "oracle_cloud_inventory.html", context)
+
+
+def _estimate_oracle_resource_cost_monthly(resource):
+    metadata = resource.metadata or {}
+    override = metadata.get("estimated_monthly_usd")
+    if override is not None:
+        try:
+            return float(override), "metadata_override"
+        except (TypeError, ValueError):
+            pass
+
+    if resource.resource_type == "storage":
+        storage_rate = float(os.getenv("ACTMON_COST_STORAGE_GB_MONTH", "0.025"))
+        return max(float(resource.size_gb or 0), 0.0) * storage_rate, f"storage_rate_{storage_rate}/gb"
+    if resource.resource_type == "object_storage":
+        object_storage_rate = float(os.getenv("ACTMON_COST_OBJECT_STORAGE_GB_MONTH", "0.025"))
+        return max(float(resource.size_gb or 0), 0.0) * object_storage_rate, f"object_storage_rate_{object_storage_rate}/gb"
+    if resource.resource_type == "networking":
+        name = str(resource.resource_name or "").lower()
+        tier = str(resource.shape_or_tier or "").lower()
+        if "loadbalancer" in name or "load balancer" in name or "lb" in tier:
+            lb_rate = float(os.getenv("ACTMON_COST_LOAD_BALANCER_MONTH", "18"))
+            return lb_rate, "network_lb_rate"
+        if "nat" in name:
+            nat_rate = float(os.getenv("ACTMON_COST_NAT_GATEWAY_MONTH", "12"))
+            return nat_rate, "network_nat_rate"
+        if "public ip" in name:
+            ip_rate = float(os.getenv("ACTMON_COST_PUBLIC_IP_MONTH", "3"))
+            return ip_rate, "network_public_ip_rate"
+        net_default = float(os.getenv("ACTMON_COST_NETWORK_DEFAULT_MONTH", "5"))
+        return net_default, "network_default_rate"
+    if resource.resource_type == "database":
+        db_default = float(os.getenv("ACTMON_COST_DATABASE_DEFAULT_MONTH", "350"))
+        return db_default, "database_default_rate"
+
+    shape = str(resource.shape_or_tier or "").lower()
+    shape_rates = [
+        ("vm.standard.e4.flex", float(os.getenv("ACTMON_COST_VM_E4_FLEX_MONTH", "70"))),
+        ("vm.standard3.flex", float(os.getenv("ACTMON_COST_VM_STD3_FLEX_MONTH", "75"))),
+        ("vm.standard", float(os.getenv("ACTMON_COST_VM_STANDARD_MONTH", "85"))),
+        ("vm.denseio", float(os.getenv("ACTMON_COST_VM_DENSEIO_MONTH", "220"))),
+        ("bm.standard", float(os.getenv("ACTMON_COST_BM_STANDARD_MONTH", "450"))),
+        ("autonomous", float(os.getenv("ACTMON_COST_AUTONOMOUS_MONTH", "300"))),
+    ]
+    for key, rate in shape_rates:
+        if key in shape:
+            return rate, f"shape_rate_{key}"
+    default_rate = float(os.getenv("ACTMON_COST_INSTANCE_DEFAULT_MONTH", "100"))
+    return default_rate, "instance_default_rate"
+
+
+def _fetch_oci_actual_cost_by_service(account, tenancy_ocid, days=30, start_utc=None, end_utc=None):
+    try:
+        import oci
+    except Exception as ex:
+        raise RuntimeError(f"OCI SDK not available: {ex}")
+
+    config = _build_oci_config_from_account(account, tenancy_ocid=tenancy_ocid)
+    required = ["user", "fingerprint", "tenancy", "region"]
+    missing = [k for k in required if not config.get(k)]
+    if missing:
+        raise RuntimeError(f"Missing OCI credentials/settings: {', '.join(missing)}")
+    if not (config.get("key_content") or config.get("key_file")):
+        raise RuntimeError("Missing OCI private key: provide key content or key file path.")
+
+    try:
+        # Quick auth sanity check first to surface clearer root cause.
+        identity = oci.identity.IdentityClient(config)
+        identity.get_user(config["user"])
+    except Exception as ex:
+        raise RuntimeError(
+            "OCI authentication check failed before usage API call. "
+            "Verify OCI User OCID, Fingerprint, Private Key, Passphrase, and Tenancy OCID."
+        ) from ex
+    models = oci.usage_api.models
+    if start_utc is None or end_utc is None:
+        end_utc = timezone.now().astimezone(dt_timezone.utc)
+        start_utc = end_utc - timedelta(days=max(1, int(days)))
+    else:
+        start_utc = start_utc.astimezone(dt_timezone.utc)
+        end_utc = end_utc.astimezone(dt_timezone.utc)
+
+    details = models.RequestSummarizedUsagesDetails(
+        tenant_id=tenancy_ocid,
+        time_usage_started=start_utc,
+        time_usage_ended=end_utc,
+        granularity="TOTAL",
+        query_type="COST",
+        # Include all regions in result; no region filter applied.
+        group_by=["service", "region"],
+        compartment_depth=6,
+    )
+
+    region_candidates = []
+    # Try tenancy/account region first, then standard fallback endpoints for usage API.
+    if config.get("region"):
+        region_candidates.append(config.get("region"))
+    env_usage_region = (os.getenv("ACTMON_OCI_USAGE_REGION") or "").strip()
+    if env_usage_region:
+        region_candidates.append(env_usage_region)
+    for fallback in ["us-ashburn-1", "us-phoenix-1"]:
+        if fallback not in region_candidates:
+            region_candidates.append(fallback)
+
+    response = None
+    last_error = None
+    used_region = None
+    for endpoint_region in region_candidates:
+        try:
+            config_for_usage = dict(config)
+            config_for_usage["region"] = endpoint_region
+            client = oci.usage_api.UsageapiClient(config_for_usage)
+            response = client.request_summarized_usages(details)
+            used_region = endpoint_region
+            break
+        except Exception as ex:
+            last_error = ex
+            continue
+    if response is None:
+        msg = str(last_error or "")
+        if "NotAuthenticated" in msg or "status': 401" in msg or "status: 401" in msg:
+            raise RuntimeError(
+                "OCI Usage API auth failed (401 NotAuthenticated). "
+                "Most common causes: wrong fingerprint, wrong private key for that fingerprint, "
+                "encrypted key without passphrase, malformed key content, or mismatched tenancy/user OCID."
+            ) from last_error
+        raise RuntimeError(f"Usage API call failed across regions {region_candidates}: {msg}") from last_error
+    items = list(getattr(response.data, "items", []) or [])
+
+    rows = []
+    total = 0.0
+    currency = "USD"
+    for it in items:
+        amount = float(getattr(it, "computed_amount", 0) or 0)
+        total += amount
+        service = getattr(it, "service", None) or "Unknown Service"
+        usage_region = getattr(it, "region", None) or "Unknown Region"
+        currency = getattr(it, "currency", None) or currency
+        rows.append({
+            "service": service,
+            "region": usage_region,
+            "amount": amount,
+            "currency": currency,
+        })
+    rows.sort(key=lambda x: x["amount"], reverse=True)
+    return {
+        "rows": rows,
+        "total": total,
+        "currency": currency,
+        "start": start_utc,
+        "end": end_utc,
+        "endpoint_region": used_region or (config.get("region") or "-"),
+    }
+
+
+def _resolve_cost_window(period_key):
+    now = timezone.now()
+    today = now.date()
+
+    def day_start(d):
+        return timezone.make_aware(datetime.combine(d, time.min), timezone.get_current_timezone()).astimezone(dt_timezone.utc)
+
+    if period_key == "this_week":
+        week_start = today - timedelta(days=today.weekday())
+        start = day_start(week_start)
+        end = now.astimezone(dt_timezone.utc)
+        label = "This Week"
+    elif period_key == "this_month":
+        month_start = today.replace(day=1)
+        start = day_start(month_start)
+        end = now.astimezone(dt_timezone.utc)
+        label = "This Month"
+    elif period_key == "last_month":
+        this_month_start = today.replace(day=1)
+        last_month_end = this_month_start - timedelta(days=1)
+        last_month_start = last_month_end.replace(day=1)
+        start = day_start(last_month_start)
+        end = day_start(this_month_start)
+        label = "Last Month"
+    elif period_key == "this_year":
+        year_start = today.replace(month=1, day=1)
+        start = day_start(year_start)
+        end = now.astimezone(dt_timezone.utc)
+        label = "This Year"
+    elif period_key == "last_7_days":
+        start = (now - timedelta(days=7)).astimezone(dt_timezone.utc)
+        end = now.astimezone(dt_timezone.utc)
+        label = "Last 7 Days"
+    else:
+        # default last_30_days
+        start = (now - timedelta(days=30)).astimezone(dt_timezone.utc)
+        end = now.astimezone(dt_timezone.utc)
+        label = "Last 30 Days"
+        period_key = "last_30_days"
+
+    period_days = max(1, int((end - start).total_seconds() / 86400))
+    return {
+        "key": period_key,
+        "label": label,
+        "start_utc": start,
+        "end_utc": end,
+        "days": period_days,
+    }
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def oracle_cloud_cost_dashboard(request):
+    tenancy_id = (request.GET.get("tenancy_id") or "").strip()
+    compartment_id = (request.GET.get("compartment_id") or "").strip()
+    selected_region = (request.GET.get("region") or "").strip()
+    auto_sync = (request.GET.get("auto_sync") or "").strip() == "1"
+    actual_cost = (request.GET.get("actual_cost") or "").strip() == "1"
+    period_key = (request.GET.get("cost_period") or "last_30_days").strip()
+    table_type = (request.GET.get("table_type") or "all").strip().lower()
+    table_state = (request.GET.get("table_state") or "all").strip().lower()
+    table_cost = (request.GET.get("table_cost") or "all").strip().lower()
+    cost_window = _resolve_cost_window(period_key)
+    cost_days = cost_window["days"]
+
+    sync_messages = []
+    sync_errors = []
+    if auto_sync:
+        oracle_accounts = CloudAccount.objects.filter(provider="Oracle", is_active=True).order_by("account_name")
+        for acc in oracle_accounts:
+            try:
+                d = _oracle_auto_discover(acc)
+                sync_messages.append(
+                    f"{acc.account_name}: tenancy='{d['tenancy']}', compartments={d['compartments']}, "
+                    f"instances={d['instances']}, storage={d['storage']}, databases={d['databases']}, networking={d['networking']}"
+                )
+            except Exception as ex:
+                sync_errors.append(f"{acc.account_name}: {ex}")
+
+    resources_qs = OracleResource.objects.select_related(
+        "compartment", "compartment__tenancy", "compartment__tenancy__cloud_account"
+    ).all()
+    if tenancy_id.isdigit():
+        resources_qs = resources_qs.filter(compartment__tenancy_id=int(tenancy_id))
+    if compartment_id.isdigit():
+        resources_qs = resources_qs.filter(compartment_id=int(compartment_id))
+
+    def _resource_region(resource_obj):
+        meta = resource_obj.metadata if isinstance(resource_obj.metadata, dict) else {}
+        region_name = (
+            str(meta.get("region") or "").strip()
+            or str(meta.get("region_name") or "").strip()
+            or str(getattr(resource_obj.compartment.tenancy.cloud_account, "region", "") or "").strip()
+        )
+        return region_name or "Unknown Region"
+
+    selected_region_key = selected_region.lower()
+    valid_type_filters = {"all", "instance", "storage", "database", "networking", "object_storage", "other"}
+    valid_state_filters = {"all", "running", "stopped"}
+    valid_cost_filters = {"all", "zero", "non_zero"}
+    if table_type not in valid_type_filters:
+        table_type = "all"
+    if table_state not in valid_state_filters:
+        table_state = "all"
+    if table_cost not in valid_cost_filters:
+        table_cost = "all"
+
+    def _is_stopped(resource_obj):
+        return str(resource_obj.lifecycle_state or "").upper() in {"STOPPED", "STOPPING", "INACTIVE", "TERMINATED"}
+
+    def _matches_table_filter(row_obj):
+        r_obj = row_obj["resource"]
+        if table_type != "all" and r_obj.resource_type != table_type:
+            return False
+        if table_state == "running" and _is_stopped(r_obj):
+            return False
+        if table_state == "stopped" and not _is_stopped(r_obj):
+            return False
+        row_cost = float(row_obj.get("monthly_cost") or 0.0)
+        if table_cost == "zero" and row_cost > 0:
+            return False
+        if table_cost == "non_zero" and row_cost <= 0:
+            return False
+        return True
+
+    resource_rows = []
+    total_monthly = 0.0
+    total_instance = 0.0
+    total_storage = 0.0
+    total_database = 0.0
+    total_networking = 0.0
+    total_object_storage = 0.0
+    total_other = 0.0
+    by_tenancy = defaultdict(float)
+    by_compartment = defaultdict(float)
+    by_type = defaultdict(float)
+    by_region = defaultdict(float)
+    stopped_instance_count = 0
+    stopped_instance_monthly = 0.0
+
+    for r in resources_qs:
+        cost, source = _estimate_oracle_resource_cost_monthly(r)
+        cost = float(max(cost, 0.0))
+        region_name = _resource_region(r)
+        by_region[region_name] += cost
+        if selected_region_key and region_name.lower() != selected_region_key:
+            continue
+        total_monthly += cost
+        by_tenancy[(r.compartment.tenancy_id, r.compartment.tenancy.tenancy_name)] += cost
+        by_compartment[(r.compartment_id, f"{r.compartment.tenancy.tenancy_name} / {r.compartment.compartment_name}")] += cost
+        by_type[r.resource_type] += cost
+        if r.resource_type == "instance":
+            total_instance += cost
+            if str(r.lifecycle_state or "").upper() in {"STOPPED", "STOPPING", "INACTIVE"}:
+                stopped_instance_count += 1
+                stopped_instance_monthly += cost
+        elif r.resource_type == "storage":
+            total_storage += cost
+        elif r.resource_type == "database":
+            total_database += cost
+        elif r.resource_type == "networking":
+            total_networking += cost
+        elif r.resource_type == "object_storage":
+            total_object_storage += cost
+        else:
+            total_other += cost
+        resource_rows.append({
+            "resource": r,
+            "region": region_name,
+            "monthly_cost": cost,
+            "cost_source": source,
+        })
+
+    resource_rows.sort(key=lambda x: x["monthly_cost"], reverse=True)
+    filtered_resource_rows = [r for r in resource_rows if _matches_table_filter(r)]
+    filtered_resource_rows.sort(key=lambda x: x["monthly_cost"], reverse=True)
+    top_resources = filtered_resource_rows[:20]
+    top_tenancies = sorted(
+        [{"id": k[0], "name": k[1], "monthly_cost": v} for k, v in by_tenancy.items()],
+        key=lambda x: x["monthly_cost"],
+        reverse=True
+    )[:12]
+    top_compartments = sorted(
+        [{"id": k[0], "name": k[1], "monthly_cost": v} for k, v in by_compartment.items()],
+        key=lambda x: x["monthly_cost"],
+        reverse=True
+    )[:20]
+    annual_run_rate = total_monthly * 12.0
+    period_factor = float(cost_days) / 30.0
+    period_total = total_monthly * period_factor
+    period_instance = total_instance * period_factor
+    period_storage = total_storage * period_factor
+    period_database = total_database * period_factor
+    period_networking = total_networking * period_factor
+    period_object_storage = total_object_storage * period_factor
+    period_other = total_other * period_factor
+    for t in top_tenancies:
+        t["period_cost"] = float(t["monthly_cost"]) * period_factor
+    for c in top_compartments:
+        c["period_cost"] = float(c["monthly_cost"]) * period_factor
+    top_regions = sorted(
+        [{"name": k, "monthly_cost": v, "period_cost": v * period_factor} for k, v in by_region.items()],
+        key=lambda x: x["monthly_cost"],
+        reverse=True
+    )
+    if total_monthly > 0:
+        top3 = sum(x["monthly_cost"] for x in resource_rows[:3])
+        top3_share = (top3 / total_monthly) * 100.0
+    else:
+        top3_share = 0.0
+
+    stopped_no_cost_rows = [
+        r for r in resource_rows
+        if r["resource"].resource_type == "instance" and _is_stopped(r["resource"]) and float(r.get("monthly_cost") or 0.0) <= 0.0
+    ]
+    stopped_billed_rows = [
+        r for r in resource_rows
+        if r["resource"].resource_type == "instance" and _is_stopped(r["resource"]) and float(r.get("monthly_cost") or 0.0) > 0.0
+    ]
+    running_zero_cost_rows = [
+        r for r in resource_rows
+        if r["resource"].resource_type == "instance" and not _is_stopped(r["resource"]) and float(r.get("monthly_cost") or 0.0) <= 0.0
+    ]
+
+    savings_ideas = []
+    if stopped_instance_count > 0:
+        savings_ideas.append(
+            f"{stopped_instance_count} stopped instance(s) still estimated at ${stopped_instance_monthly:,.2f}/month."
+        )
+    if top3_share >= 40:
+        savings_ideas.append(
+            f"Top 3 resources contribute {top3_share:.1f}% of monthly spend. Focus optimization there first."
+        )
+    if total_storage > 0 and total_storage / max(total_monthly, 1) >= 0.35:
+        savings_ideas.append("Storage cost share is high. Review unattached/oversized volumes and retention.")
+    if not savings_ideas:
+        savings_ideas.append("No obvious outlier detected. Track month-over-month trend after each rightsizing cycle.")
+    if stopped_no_cost_rows:
+        savings_ideas.append(
+            f"{len(stopped_no_cost_rows)} stopped instance(s) currently estimated at $0.00/month."
+        )
+    if running_zero_cost_rows:
+        savings_ideas.append(
+            f"{len(running_zero_cost_rows)} running instance(s) estimated at $0.00/month. Verify pricing metadata for accuracy."
+        )
+
+    tenancies = OracleTenancy.objects.order_by("tenancy_name")
+    compartments = OracleCompartment.objects.order_by("compartment_name")
+    selected_tenancy_id = int(tenancy_id) if tenancy_id.isdigit() else None
+    selected_compartment_id = int(compartment_id) if compartment_id.isdigit() else None
+    selected_tenancy = OracleTenancy.objects.filter(id=selected_tenancy_id).first() if selected_tenancy_id else None
+    selected_compartment = OracleCompartment.objects.filter(id=selected_compartment_id).first() if selected_compartment_id else None
+    if selected_tenancy_id:
+        compartments = compartments.filter(tenancy_id=selected_tenancy_id)
+
+    actual_cost_rows = []
+    actual_cost_total = None
+    actual_cost_currency = "USD"
+    actual_cost_window = ""
+    actual_cost_errors = []
+    if actual_cost:
+        tenancy_targets = OracleTenancy.objects.none()
+        if selected_tenancy_id:
+            tenancy_targets = OracleTenancy.objects.filter(id=selected_tenancy_id).select_related("cloud_account")
+        else:
+            tenancy_targets = OracleTenancy.objects.select_related("cloud_account")
+        merged_by_service = defaultdict(float)
+        window_start = None
+        window_end = None
+        endpoint_region_used = "-"
+        for t in tenancy_targets:
+            try:
+                result = _fetch_oci_actual_cost_by_service(
+                    t.cloud_account,
+                    t.tenancy_ocid,
+                    days=cost_days,
+                    start_utc=cost_window["start_utc"],
+                    end_utc=cost_window["end_utc"],
+                )
+                for row in result["rows"]:
+                    row_region = str(row.get("region") or "Unknown Region")
+                    if selected_region_key and row_region.lower() != selected_region_key:
+                        continue
+                    key = f"{row['service']}|{row_region}"
+                    merged_by_service[key] += float(row["amount"] or 0)
+                actual_cost_currency = result.get("currency") or actual_cost_currency
+                window_start = result.get("start")
+                window_end = result.get("end")
+                endpoint_region_used = result.get("endpoint_region") or endpoint_region_used
+            except Exception as ex:
+                actual_cost_errors.append(f"{t.tenancy_name}: {ex}")
+        actual_cost_rows = sorted(
+            [
+                {
+                    "service": k.split("|", 1)[0],
+                    "region": k.split("|", 1)[1] if "|" in k else "Unknown Region",
+                    "amount": v,
+                    "currency": actual_cost_currency,
+                }
+                for k, v in merged_by_service.items()
+            ],
+            key=lambda x: x["amount"],
+            reverse=True
+        )
+        actual_cost_total = sum(r["amount"] for r in actual_cost_rows)
+        if window_start and window_end:
+            actual_cost_window = (
+                f"{local_label(window_start, '%Y-%m-%d')} to {local_label(window_end, '%Y-%m-%d')} "
+                f"(all usage regions, endpoint used: {endpoint_region_used})"
+            )
+
+    # AI-style forecasting and optimization heuristics for Oracle scope
+    category_rows = sorted(
+        [{"name": k, "monthly_cost": v} for k, v in by_type.items()],
+        key=lambda x: x["monthly_cost"],
+        reverse=True
+    )
+    base_period_cost = period_total
+    if actual_cost_total is not None and actual_cost_total > 0:
+        base_period_cost = float(actual_cost_total)
+    daily_cost = base_period_cost / max(float(cost_days), 1.0)
+    normalized_monthly_cost = daily_cost * 30.0
+    top_category_share = 0.0
+    if category_rows and total_monthly > 0:
+        top_category_share = float(category_rows[0]["monthly_cost"] / max(total_monthly, 1e-9))
+    storage_share = (total_storage / max(total_monthly, 1e-9)) if total_monthly > 0 else 0.0
+    db_share = (total_database / max(total_monthly, 1e-9)) if total_monthly > 0 else 0.0
+    risk_growth_pct = min(
+        16.0,
+        max(
+            2.0,
+            (top_category_share * 8.0)
+            + (2.0 if len(stopped_billed_rows) > 0 else 0.0)
+            + (1.5 if storage_share > 0.35 else 0.0)
+            + (1.0 if db_share > 0.35 else 0.0),
+        ),
+    )
+    monthly_growth = risk_growth_pct / 100.0
+    forecast_rows = []
+    running = normalized_monthly_cost
+    for i in range(1, 7):
+        running = running * (1.0 + monthly_growth)
+        forecast_rows.append({"label": f"M+{i}", "projected_cost": running, "growth_pct": risk_growth_pct})
+    forecast_annual = sum(r["projected_cost"] for r in forecast_rows[:6]) + (forecast_rows[-1]["projected_cost"] * 6 if forecast_rows else 0.0)
+
+    stopped_billed_monthly = sum(float(r.get("monthly_cost") or 0.0) for r in stopped_billed_rows)
+    top3_monthly = sum(float(x.get("monthly_cost") or 0.0) for x in filtered_resource_rows[:3])
+    potential_savings_monthly = 0.0
+    ai_recommendations = []
+    if stopped_billed_monthly > 0:
+        save = stopped_billed_monthly * 0.70
+        potential_savings_monthly += save
+        ai_recommendations.append({
+            "severity": "High",
+            "area": "Stopped But Billed",
+            "insight": f"{len(stopped_billed_rows)} stopped instance(s) still incur ~${stopped_billed_monthly:,.2f}/month.",
+            "action": "Stop/delete idle compute, clean public endpoints, validate backup/volume residual costs.",
+            "saving_estimate": save,
+        })
+    if storage_share > 0.35:
+        save = total_storage * 0.18
+        potential_savings_monthly += save
+        ai_recommendations.append({
+            "severity": "Medium",
+            "area": "Storage Heavy Mix",
+            "insight": f"Storage is {storage_share * 100:.1f}% of monthly cost.",
+            "action": "Archive cold data, tune retention, and remove unattached volumes.",
+            "saving_estimate": save,
+        })
+    if top_category_share > 0.55:
+        save = top3_monthly * 0.12
+        potential_savings_monthly += save
+        top_name = category_rows[0]["name"] if category_rows else "Top category"
+        ai_recommendations.append({
+            "severity": "Medium",
+            "area": "Cost Concentration",
+            "insight": f"{top_name} dominates at {top_category_share * 100:.1f}% of monthly scope cost.",
+            "action": "Right-size top resources and enforce off-peak scheduling for non-critical workloads.",
+            "saving_estimate": save,
+        })
+    if db_share > 0.35:
+        save = total_database * 0.10
+        potential_savings_monthly += save
+        ai_recommendations.append({
+            "severity": "Medium",
+            "area": "Database Spend",
+            "insight": f"Database contributes {db_share * 100:.1f}% of monthly scope cost.",
+            "action": "Review DB shape/tier and consider autoscaling or lower non-prod shapes.",
+            "saving_estimate": save,
+        })
+    if not ai_recommendations:
+        ai_recommendations.append({
+            "severity": "Info",
+            "area": "Stable Cost Profile",
+            "insight": "No strong cost outlier in selected scope.",
+            "action": "Monitor weekly trend and tune top 5 resources by month-over-month growth.",
+            "saving_estimate": 0.0,
+        })
+
+    def _rec_resource_hint(area_name):
+        if area_name == "Stopped But Billed":
+            src = stopped_billed_rows
+        elif area_name == "Storage Heavy Mix":
+            src = [x for x in filtered_resource_rows if x["resource"].resource_type == "storage"]
+        elif area_name in {"Service Concentration", "Cost Concentration"}:
+            src = filtered_resource_rows
+        elif area_name == "Database Spend":
+            src = [x for x in filtered_resource_rows if x["resource"].resource_type == "database"]
+        else:
+            src = filtered_resource_rows
+        top_names = [x["resource"].resource_name for x in sorted(src, key=lambda y: float(y.get("monthly_cost") or 0), reverse=True)[:3]]
+        if not top_names:
+            return "No specific resource identified"
+        if len(src) > len(top_names):
+            return f"{', '.join(top_names)} (+{len(src) - len(top_names)} more)"
+        return ", ".join(top_names)
+
+    for rec in ai_recommendations:
+        rec["affected_resources"] = _rec_resource_hint(rec.get("area"))
+
+    ai_targets = []
+    for row in filtered_resource_rows[:8]:
+        monthly = float(row.get("monthly_cost") or 0.0)
+        if monthly <= 0:
+            continue
+        r = row["resource"]
+        hint = "Review rightsizing"
+        if r.resource_type == "instance":
+            hint = "Check shape/CPU sizing and schedule downtime for non-prod"
+        elif r.resource_type == "storage":
+            hint = "Review volume tiers and retention"
+        elif r.resource_type == "database":
+            hint = "Tune DB tier and instance shape"
+        ai_targets.append({
+            "resource_name": r.resource_name,
+            "service": r.resource_type,
+            "resource_group": r.compartment.compartment_name,
+            "region": row.get("region") or "-",
+            "monthly_cost": monthly,
+            "optimization_hint": hint,
+            "possible_reduction_pct": 8 if r.resource_type in {"instance", "database"} else 12,
+        })
+
+    context = {
+        "total_monthly": total_monthly,
+        "period_total": period_total,
+        "period_instance": period_instance,
+        "period_storage": period_storage,
+        "period_database": period_database,
+        "period_networking": period_networking,
+        "period_object_storage": period_object_storage,
+        "period_other": period_other,
+        "ai_base_period_cost": base_period_cost,
+        "ai_daily_cost": daily_cost,
+        "ai_normalized_monthly": normalized_monthly_cost,
+        "ai_risk_growth_pct": risk_growth_pct,
+        "ai_forecast_rows": forecast_rows,
+        "ai_forecast_annual": forecast_annual,
+        "ai_recommendations": ai_recommendations,
+        "ai_targets": ai_targets,
+        "ai_potential_savings_monthly": potential_savings_monthly,
+        "total_instance": total_instance,
+        "total_storage": total_storage,
+        "total_database": total_database,
+        "total_networking": total_networking,
+        "total_object_storage": total_object_storage,
+        "total_other": total_other,
+        "annual_run_rate": annual_run_rate,
+        "resource_count": len(resource_rows),
+        "filtered_resource_count": len(filtered_resource_rows),
+        "top_resources": top_resources,
+        "resource_rows_full": filtered_resource_rows[:500],
+        "stopped_no_cost_rows": stopped_no_cost_rows[:200],
+        "stopped_billed_rows": stopped_billed_rows[:200],
+        "running_zero_cost_rows": running_zero_cost_rows[:200],
+        "top_tenancies": top_tenancies,
+        "top_compartments": top_compartments,
+        "top_regions": top_regions,
+        "by_type": [{"name": k, "monthly_cost": v} for k, v in sorted(by_type.items())],
+        "savings_ideas": savings_ideas,
+        "selected_tenancy_id": selected_tenancy_id,
+        "selected_compartment_id": selected_compartment_id,
+        "selected_tenancy": selected_tenancy,
+        "selected_compartment": selected_compartment,
+        "selected_region": selected_region,
+        "region_options": [x["name"] for x in top_regions],
+        "table_type": table_type,
+        "table_state": table_state,
+        "table_cost": table_cost,
+        "tenancies": tenancies,
+        "compartments": compartments,
+        "no_discovery_data": len(resource_rows) == 0,
+        "sync_messages": sync_messages,
+        "sync_errors": sync_errors,
+        "actual_cost": actual_cost,
+        "cost_days": cost_days,
+        "cost_period_key": cost_window["key"],
+        "cost_period_label": cost_window["label"],
+        "actual_cost_rows": actual_cost_rows,
+        "actual_cost_total": actual_cost_total,
+        "actual_cost_currency": actual_cost_currency,
+        "actual_cost_window": actual_cost_window,
+        "actual_cost_errors": actual_cost_errors,
+    }
+    return render(request, "oracle_cloud_cost.html", context)
+
+
+def _build_aws_session_from_account(account):
+    try:
+        import boto3
+    except Exception as ex:
+        raise RuntimeError(f"boto3 not available: {ex}")
+    access_key = (account.aws_access_key_id or "").strip()
+    secret_key = (account.aws_secret_access_key or "").strip()
+    session_token = (account.aws_session_token or "").strip()
+    if not access_key or not secret_key:
+        raise RuntimeError("Missing AWS credentials: Access Key ID and Secret Access Key are required.")
+    region_name = (account.region or "us-east-1").strip() or "us-east-1"
+    return boto3.Session(
+        aws_access_key_id=access_key,
+        aws_secret_access_key=secret_key,
+        aws_session_token=session_token or None,
+        region_name=region_name,
+    )
+
+
+def _aws_auto_discover(account):
+    if account.provider != "AWS":
+        raise RuntimeError("AWS discovery can run only for AWS provider accounts.")
+    session = _build_aws_session_from_account(account)
+    sts = session.client("sts", region_name=account.region or "us-east-1")
+    caller = sts.get_caller_identity()
+    aws_account_id = str(caller.get("Account") or "")
+    if aws_account_id:
+        account.aws_account_id = aws_account_id
+        account.save(update_fields=["aws_account_id", "updated_at"])
+
+    ec2_home = session.client("ec2", region_name=account.region or "us-east-1")
+    regions = []
+    try:
+        for r in ec2_home.describe_regions(AllRegions=False).get("Regions", []):
+            rn = str(r.get("RegionName") or "").strip()
+            if rn:
+                regions.append(rn)
+    except Exception:
+        if account.region:
+            regions = [account.region]
+    if not regions:
+        regions = [account.region or "us-east-1"]
+
+    AwsResource.objects.filter(cloud_account=account).delete()
+    counters = {
+        "regions": len(regions),
+        "instances": 0,
+        "storage": 0,
+        "database": 0,
+        "networking": 0,
+        "object_storage": 0,
+        "other": 0,
+    }
+
+    for region in regions:
+        # EC2 Instances
+        try:
+            ec2 = session.client("ec2", region_name=region)
+            paginator = ec2.get_paginator("describe_instances")
+            for page in paginator.paginate():
+                for reservation in page.get("Reservations", []):
+                    for inst in reservation.get("Instances", []):
+                        state = ((inst.get("State") or {}).get("Name") or "running").upper()
+                        inst_id = str(inst.get("InstanceId") or "")
+                        name_tag = ""
+                        for tag in inst.get("Tags", []) or []:
+                            if tag.get("Key") == "Name":
+                                name_tag = str(tag.get("Value") or "")
+                                break
+                        AwsResource.objects.create(
+                            cloud_account=account,
+                            region=region,
+                            service_name="EC2",
+                            resource_type="instance",
+                            resource_name=name_tag or inst_id,
+                            resource_id=inst_id,
+                            lifecycle_state=state,
+                            shape_or_tier=str(inst.get("InstanceType") or ""),
+                            size_gb=0,
+                            metadata={"platform": inst.get("Platform") or "linux"},
+                        )
+                        counters["instances"] += 1
+        except Exception:
+            pass
+
+        # EBS Volumes
+        try:
+            ec2 = session.client("ec2", region_name=region)
+            paginator = ec2.get_paginator("describe_volumes")
+            for page in paginator.paginate():
+                for vol in page.get("Volumes", []):
+                    vol_id = str(vol.get("VolumeId") or "")
+                    size_gb = float(vol.get("Size") or 0)
+                    vtype = str(vol.get("VolumeType") or "")
+                    state = str(vol.get("State") or "available").upper()
+                    AwsResource.objects.create(
+                        cloud_account=account,
+                        region=region,
+                        service_name="EBS",
+                        resource_type="storage",
+                        resource_name=vol_id,
+                        resource_id=vol_id,
+                        lifecycle_state=state,
+                        shape_or_tier=vtype,
+                        size_gb=size_gb,
+                        metadata={"iops": vol.get("Iops"), "throughput": vol.get("Throughput")},
+                    )
+                    counters["storage"] += 1
+        except Exception:
+            pass
+
+        # RDS
+        try:
+            rds = session.client("rds", region_name=region)
+            marker = None
+            while True:
+                kwargs = {"Marker": marker} if marker else {}
+                resp = rds.describe_db_instances(**kwargs)
+                for db in resp.get("DBInstances", []):
+                    db_id = str(db.get("DBInstanceIdentifier") or "")
+                    storage_gb = float(db.get("AllocatedStorage") or 0)
+                    status = str(db.get("DBInstanceStatus") or "available").upper()
+                    AwsResource.objects.create(
+                        cloud_account=account,
+                        region=region,
+                        service_name="RDS",
+                        resource_type="database",
+                        resource_name=db_id,
+                        resource_id=str(db.get("DbiResourceId") or db_id),
+                        lifecycle_state=status,
+                        shape_or_tier=str(db.get("DBInstanceClass") or ""),
+                        size_gb=storage_gb,
+                        metadata={"engine": db.get("Engine"), "multi_az": db.get("MultiAZ")},
+                    )
+                    counters["database"] += 1
+                marker = resp.get("Marker")
+                if not marker:
+                    break
+        except Exception:
+            pass
+
+        # Load Balancers + NAT + Elastic IP
+        try:
+            elb2 = session.client("elbv2", region_name=region)
+            marker = None
+            while True:
+                kwargs = {"Marker": marker} if marker else {}
+                resp = elb2.describe_load_balancers(**kwargs)
+                for lb in resp.get("LoadBalancers", []):
+                    arn = str(lb.get("LoadBalancerArn") or "")
+                    name = str(lb.get("LoadBalancerName") or arn)
+                    state = str(((lb.get("State") or {}).get("Code") or "active")).upper()
+                    lb_type = str(lb.get("Type") or "")
+                    AwsResource.objects.create(
+                        cloud_account=account,
+                        region=region,
+                        service_name="ELB",
+                        resource_type="networking",
+                        resource_name=name,
+                        resource_id=arn,
+                        lifecycle_state=state,
+                        shape_or_tier=lb_type,
+                        size_gb=0,
+                        metadata={},
+                    )
+                    counters["networking"] += 1
+                marker = resp.get("NextMarker")
+                if not marker:
+                    break
+        except Exception:
+            pass
+
+        try:
+            ec2 = session.client("ec2", region_name=region)
+            for nat in ec2.describe_nat_gateways().get("NatGateways", []):
+                nat_id = str(nat.get("NatGatewayId") or "")
+                AwsResource.objects.create(
+                    cloud_account=account,
+                    region=region,
+                    service_name="NAT Gateway",
+                    resource_type="networking",
+                    resource_name=nat_id,
+                    resource_id=nat_id,
+                    lifecycle_state=str(nat.get("State") or "available").upper(),
+                    shape_or_tier="nat_gateway",
+                    size_gb=0,
+                    metadata={},
+                )
+                counters["networking"] += 1
+            for addr in ec2.describe_addresses().get("Addresses", []):
+                alloc = str(addr.get("AllocationId") or addr.get("PublicIp") or "")
+                AwsResource.objects.create(
+                    cloud_account=account,
+                    region=region,
+                    service_name="Elastic IP",
+                    resource_type="networking",
+                    resource_name=alloc,
+                    resource_id=alloc,
+                    lifecycle_state="ALLOCATED",
+                    shape_or_tier="public_ip",
+                    size_gb=0,
+                    metadata={},
+                )
+                counters["networking"] += 1
+        except Exception:
+            pass
+
+    # S3 is global; add bucket entries with Unknown size unless metrics are ingested.
+    try:
+        s3 = session.client("s3", region_name=account.region or "us-east-1")
+        for b in s3.list_buckets().get("Buckets", []):
+            bname = str(b.get("Name") or "")
+            if not bname:
+                continue
+            bucket_region = "us-east-1"
+            try:
+                loc = s3.get_bucket_location(Bucket=bname).get("LocationConstraint")
+                bucket_region = loc or "us-east-1"
+            except Exception:
+                pass
+            AwsResource.objects.create(
+                cloud_account=account,
+                region=bucket_region,
+                service_name="S3",
+                resource_type="object_storage",
+                resource_name=bname,
+                resource_id=bname,
+                lifecycle_state="ACTIVE",
+                shape_or_tier="standard",
+                size_gb=0,
+                metadata={"note": "size unknown from API-only discovery"},
+            )
+            counters["object_storage"] += 1
+    except Exception:
+        pass
+
+    counters["total"] = AwsResource.objects.filter(cloud_account=account).count()
+    counters["aws_account_id"] = aws_account_id
+    return counters
+
+
+def _estimate_aws_resource_cost_monthly(resource):
+    meta = resource.metadata or {}
+    override = meta.get("estimated_monthly_usd")
+    if override is not None:
+        try:
+            return float(override), "metadata_override"
+        except Exception:
+            pass
+    if resource.resource_type == "storage":
+        rate = float(os.getenv("ACTMON_AWS_STORAGE_GB_MONTH", "0.08"))
+        return max(float(resource.size_gb or 0), 0.0) * rate, f"storage_rate_{rate}/gb"
+    if resource.resource_type == "object_storage":
+        rate = float(os.getenv("ACTMON_AWS_OBJECT_STORAGE_GB_MONTH", "0.023"))
+        return max(float(resource.size_gb or 0), 0.0) * rate, f"object_storage_rate_{rate}/gb"
+    if resource.resource_type == "database":
+        rate = float(os.getenv("ACTMON_AWS_DATABASE_DEFAULT_MONTH", "260"))
+        return rate, "database_default_rate"
+    if resource.resource_type == "networking":
+        tier = str(resource.shape_or_tier or "").lower()
+        name = str(resource.resource_name or "").lower()
+        if "nat" in tier or "nat" in name:
+            return float(os.getenv("ACTMON_AWS_NAT_GATEWAY_MONTH", "32")), "nat_gateway_rate"
+        if "public_ip" in tier or "eip" in name or "ip" in tier:
+            return float(os.getenv("ACTMON_AWS_PUBLIC_IP_MONTH", "3")), "public_ip_rate"
+        if "application" in tier or "network" in tier or "gateway" in tier:
+            return float(os.getenv("ACTMON_AWS_LB_MONTH", "22")), "load_balancer_rate"
+        return float(os.getenv("ACTMON_AWS_NETWORK_DEFAULT_MONTH", "8")), "network_default_rate"
+
+    # instance
+    itype = str(resource.shape_or_tier or "").lower()
+    rates = [
+        ("t3.nano", float(os.getenv("ACTMON_AWS_EC2_T3_NANO_MONTH", "4"))),
+        ("t3.micro", float(os.getenv("ACTMON_AWS_EC2_T3_MICRO_MONTH", "8"))),
+        ("t3.small", float(os.getenv("ACTMON_AWS_EC2_T3_SMALL_MONTH", "16"))),
+        ("t3.medium", float(os.getenv("ACTMON_AWS_EC2_T3_MEDIUM_MONTH", "32"))),
+        ("m5.large", float(os.getenv("ACTMON_AWS_EC2_M5_LARGE_MONTH", "70"))),
+        ("c5.large", float(os.getenv("ACTMON_AWS_EC2_C5_LARGE_MONTH", "62"))),
+        ("r5.large", float(os.getenv("ACTMON_AWS_EC2_R5_LARGE_MONTH", "86"))),
+    ]
+    for key, val in rates:
+        if key in itype:
+            return val, f"instance_rate_{key}"
+    return float(os.getenv("ACTMON_AWS_INSTANCE_DEFAULT_MONTH", "55")), "instance_default_rate"
+
+
+def _fetch_aws_actual_cost_by_service(account, start_utc, end_utc):
+    session = _build_aws_session_from_account(account)
+    try:
+        ce = session.client("ce", region_name="us-east-1")
+    except Exception as ex:
+        raise RuntimeError(f"AWS Cost Explorer client failed: {ex}")
+
+    try:
+        start_str = start_utc.date().isoformat()
+        end_str = end_utc.date().isoformat()
+        resp = ce.get_cost_and_usage(
+            TimePeriod={"Start": start_str, "End": end_str},
+            Granularity="MONTHLY",
+            Metrics=["UnblendedCost"],
+            GroupBy=[{"Type": "DIMENSION", "Key": "SERVICE"}, {"Type": "DIMENSION", "Key": "REGION"}],
+        )
+    except Exception as ex:
+        raise RuntimeError(f"AWS Cost Explorer query failed: {ex}")
+
+    merged = defaultdict(float)
+    currency = "USD"
+    for r in resp.get("ResultsByTime", []):
+        for g in r.get("Groups", []):
+            keys = g.get("Keys", [])
+            service = str(keys[0] if len(keys) > 0 else "Unknown Service")
+            region = str(keys[1] if len(keys) > 1 else "Unknown Region")
+            amount = float(((g.get("Metrics") or {}).get("UnblendedCost") or {}).get("Amount") or 0.0)
+            unit = ((g.get("Metrics") or {}).get("UnblendedCost") or {}).get("Unit")
+            if unit:
+                currency = unit
+            merged[(service, region)] += amount
+    rows = [
+        {"service": s, "region": r, "amount": amt, "currency": currency}
+        for (s, r), amt in merged.items()
+    ]
+    rows.sort(key=lambda x: x["amount"], reverse=True)
+    return {"rows": rows, "currency": currency, "total": sum(x["amount"] for x in rows), "start": start_utc, "end": end_utc}
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def aws_cloud_register(request):
+    message = ""
+    error = ""
+    if request.method == "POST":
+        action = (request.POST.get("action") or "").strip()
+        try:
+            if action == "register_account":
+                account_name = (request.POST.get("account_name") or "").strip()
+                region = (request.POST.get("region") or "us-east-1").strip()
+                environment = (request.POST.get("environment") or "Development").strip()
+                auth_mode = (request.POST.get("auth_mode") or "Access Key").strip()
+                aws_access_key_id = (request.POST.get("aws_access_key_id") or "").strip()
+                aws_secret_access_key = (request.POST.get("aws_secret_access_key") or "").strip()
+                aws_session_token = (request.POST.get("aws_session_token") or "").strip()
+                auto_discover = (request.POST.get("auto_discover_aws") or "1") == "1"
+                notes = (request.POST.get("notes") or "").strip()
+                if not account_name:
+                    raise ValueError("Account Name is required.")
+                if not aws_access_key_id or not aws_secret_access_key:
+                    raise ValueError("AWS Access Key ID and Secret Access Key are required.")
+                acc = CloudAccount.objects.create(
+                    provider="AWS",
+                    account_name=account_name,
+                    region=region,
+                    environment=environment if environment in {"Production", "UAT", "Development"} else "Development",
+                    auth_mode=auth_mode,
+                    aws_access_key_id=aws_access_key_id,
+                    aws_secret_access_key=aws_secret_access_key,
+                    aws_session_token=aws_session_token,
+                    notes=notes,
+                    is_active=True,
+                )
+                message = "AWS account registered."
+                if auto_discover:
+                    d = _aws_auto_discover(acc)
+                    message += (
+                        f" Discovery done: account={d.get('aws_account_id') or '-'}, regions={d['regions']}, "
+                        f"instances={d['instances']}, storage={d['storage']}, databases={d['database']}, "
+                        f"networking={d['networking']}, object_storage={d['object_storage']}."
+                    )
+            elif action == "sync_account":
+                cloud_account_id = int(request.POST.get("cloud_account_id") or 0)
+                if not cloud_account_id:
+                    raise ValueError("Cloud account is required for sync.")
+                acc = CloudAccount.objects.get(id=cloud_account_id, provider="AWS")
+                d = _aws_auto_discover(acc)
+                message = (
+                    f"Discovery completed for {acc.account_name}: account={d.get('aws_account_id') or '-'}, regions={d['regions']}, "
+                    f"instances={d['instances']}, storage={d['storage']}, databases={d['database']}, networking={d['networking']}, object_storage={d['object_storage']}."
+                )
+            elif action == "update_account_credentials":
+                cloud_account_id = int(request.POST.get("cloud_account_id") or 0)
+                if not cloud_account_id:
+                    raise ValueError("Cloud account is required.")
+                acc = CloudAccount.objects.get(id=cloud_account_id, provider="AWS")
+                acc.account_name = (request.POST.get("account_name") or acc.account_name).strip() or acc.account_name
+                acc.region = (request.POST.get("region") or acc.region or "us-east-1").strip()
+                acc.environment = (request.POST.get("environment") or acc.environment).strip()
+                if acc.environment not in {"Production", "UAT", "Development"}:
+                    acc.environment = "Development"
+                acc.auth_mode = (request.POST.get("auth_mode") or "Access Key").strip() or "Access Key"
+                acc.aws_access_key_id = (request.POST.get("aws_access_key_id") or "").strip()
+                acc.aws_secret_access_key = (request.POST.get("aws_secret_access_key") or "").strip()
+                acc.aws_session_token = (request.POST.get("aws_session_token") or "").strip()
+                acc.notes = (request.POST.get("notes") or "").strip()
+                acc.is_active = (request.POST.get("is_active") or "1") == "1"
+                acc.save()
+                message = f"Updated AWS credentials for account '{acc.account_name}'."
+                if (request.POST.get("auto_discover_aws") or "1") == "1":
+                    d = _aws_auto_discover(acc)
+                    message += (
+                        f" Discovery done: account={d.get('aws_account_id') or '-'}, regions={d['regions']}, "
+                        f"instances={d['instances']}, storage={d['storage']}, databases={d['database']}, "
+                        f"networking={d['networking']}, object_storage={d['object_storage']}."
+                    )
+            elif action == "delete_account":
+                cloud_account_id = int(request.POST.get("cloud_account_id") or 0)
+                confirm_text = (request.POST.get("confirm_text") or "").strip().upper()
+                if not cloud_account_id:
+                    raise ValueError("Cloud account is required.")
+                if confirm_text != "DELETE":
+                    raise ValueError("Type DELETE to confirm account deletion.")
+                acc = CloudAccount.objects.get(id=cloud_account_id, provider="AWS")
+                resources_count = AwsResource.objects.filter(cloud_account=acc).count()
+                account_name = acc.account_name
+                acc.delete()
+                message = f"Deleted AWS account '{account_name}' and linked resources={resources_count}."
+        except Exception as ex:
+            error = str(ex)
+
+    accounts = CloudAccount.objects.filter(provider="AWS").order_by("account_name")
+    context = {"message": message, "error": error, "accounts": accounts}
+    return render(request, "aws_cloud_register.html", context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def aws_cloud_inventory(request):
+    accounts = CloudAccount.objects.filter(provider="AWS").order_by("account_name")
+    resources = AwsResource.objects.select_related("cloud_account").order_by("cloud_account__account_name", "region", "resource_type", "resource_name")
+    context = {
+        "accounts": accounts,
+        "resources": resources,
+        "counts": {
+            "accounts": accounts.count(),
+            "regions": AwsResource.objects.values("region").distinct().count(),
+            "instances": AwsResource.objects.filter(resource_type="instance").count(),
+            "storage": AwsResource.objects.filter(resource_type="storage").count(),
+            "databases": AwsResource.objects.filter(resource_type="database").count(),
+            "networking": AwsResource.objects.filter(resource_type="networking").count(),
+            "object_storage": AwsResource.objects.filter(resource_type="object_storage").count(),
+            "other": AwsResource.objects.filter(resource_type="other").count(),
+        },
+    }
+    return render(request, "aws_cloud_inventory.html", context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def aws_cloud_cost_dashboard(request):
+    account_id = (request.GET.get("account_id") or "").strip()
+    selected_region = (request.GET.get("region") or "").strip()
+    auto_sync = (request.GET.get("auto_sync") or "").strip() == "1"
+    actual_cost = (request.GET.get("actual_cost") or "").strip() == "1"
+    period_key = (request.GET.get("cost_period") or "last_30_days").strip()
+    cost_window = _resolve_cost_window(period_key)
+    period_factor = float(cost_window["days"]) / 30.0
+
+    table_type = (request.GET.get("table_type") or "all").strip().lower()
+    table_state = (request.GET.get("table_state") or "all").strip().lower()
+    table_cost = (request.GET.get("table_cost") or "all").strip().lower()
+    valid_type_filters = {"all", "instance", "storage", "database", "networking", "object_storage", "other"}
+    valid_state_filters = {"all", "running", "stopped"}
+    valid_cost_filters = {"all", "zero", "non_zero"}
+    if table_type not in valid_type_filters:
+        table_type = "all"
+    if table_state not in valid_state_filters:
+        table_state = "all"
+    if table_cost not in valid_cost_filters:
+        table_cost = "all"
+
+    sync_messages = []
+    sync_errors = []
+    if auto_sync:
+        targets = CloudAccount.objects.filter(provider="AWS", is_active=True)
+        if account_id.isdigit():
+            targets = targets.filter(id=int(account_id))
+        for acc in targets:
+            try:
+                d = _aws_auto_discover(acc)
+                sync_messages.append(
+                    f"{acc.account_name}: account={d.get('aws_account_id') or '-'}, regions={d['regions']}, "
+                    f"instances={d['instances']}, storage={d['storage']}, databases={d['database']}, networking={d['networking']}, object_storage={d['object_storage']}."
+                )
+            except Exception as ex:
+                sync_errors.append(f"{acc.account_name}: {ex}")
+
+    resources_qs = AwsResource.objects.select_related("cloud_account").all()
+    if account_id.isdigit():
+        resources_qs = resources_qs.filter(cloud_account_id=int(account_id))
+    if selected_region:
+        resources_qs = resources_qs.filter(region__iexact=selected_region)
+
+    def _is_stopped(state_text):
+        s = str(state_text or "").upper()
+        return s in {"STOPPED", "STOPPING", "INACTIVE", "TERMINATED", "STOPPING"}
+
+    rows = []
+    by_account = defaultdict(float)
+    by_region = defaultdict(float)
+    by_type = defaultdict(float)
+    by_service = defaultdict(float)
+    total_monthly = total_instance = total_storage = total_database = total_networking = total_object_storage = total_other = 0.0
+
+    for r in resources_qs:
+        cost, source = _estimate_aws_resource_cost_monthly(r)
+        cost = float(max(cost, 0.0))
+        total_monthly += cost
+        by_account[(r.cloud_account_id, r.cloud_account.account_name)] += cost
+        by_region[r.region or "Unknown Region"] += cost
+        by_type[r.resource_type] += cost
+        by_service[r.service_name or "Unknown Service"] += cost
+        if r.resource_type == "instance":
+            total_instance += cost
+        elif r.resource_type == "storage":
+            total_storage += cost
+        elif r.resource_type == "database":
+            total_database += cost
+        elif r.resource_type == "networking":
+            total_networking += cost
+        elif r.resource_type == "object_storage":
+            total_object_storage += cost
+        else:
+            total_other += cost
+        rows.append({"resource": r, "monthly_cost": cost, "cost_source": source})
+
+    def _matches(row_obj):
+        res = row_obj["resource"]
+        if table_type != "all" and res.resource_type != table_type:
+            return False
+        if table_state == "running" and _is_stopped(res.lifecycle_state):
+            return False
+        if table_state == "stopped" and not _is_stopped(res.lifecycle_state):
+            return False
+        c = float(row_obj.get("monthly_cost") or 0.0)
+        if table_cost == "zero" and c > 0:
+            return False
+        if table_cost == "non_zero" and c <= 0:
+            return False
+        return True
+
+    rows.sort(key=lambda x: x["monthly_cost"], reverse=True)
+    filtered_rows = [x for x in rows if _matches(x)]
+    filtered_rows.sort(key=lambda x: x["monthly_cost"], reverse=True)
+
+    top_accounts = sorted(
+        [{"id": k[0], "name": k[1], "monthly_cost": v, "period_cost": v * period_factor} for k, v in by_account.items()],
+        key=lambda x: x["monthly_cost"], reverse=True
+    )
+    top_regions = sorted(
+        [{"name": k, "monthly_cost": v, "period_cost": v * period_factor} for k, v in by_region.items()],
+        key=lambda x: x["monthly_cost"], reverse=True
+    )
+    by_service_rows = sorted(
+        [{"name": k, "monthly_cost": v, "period_cost": v * period_factor} for k, v in by_service.items()],
+        key=lambda x: x["monthly_cost"], reverse=True
+    )
+
+    stopped_no_cost_rows = [r for r in rows if r["resource"].resource_type == "instance" and _is_stopped(r["resource"].lifecycle_state) and r["monthly_cost"] <= 0]
+    stopped_billed_rows = [r for r in rows if r["resource"].resource_type == "instance" and _is_stopped(r["resource"].lifecycle_state) and r["monthly_cost"] > 0]
+
+    actual_cost_rows = []
+    actual_cost_total = None
+    actual_cost_currency = "USD"
+    actual_cost_errors = []
+    actual_cost_window = ""
+    if actual_cost:
+        targets = CloudAccount.objects.filter(provider="AWS")
+        if account_id.isdigit():
+            targets = targets.filter(id=int(account_id))
+        merged = defaultdict(float)
+        for acc in targets:
+            try:
+                result = _fetch_aws_actual_cost_by_service(acc, cost_window["start_utc"], cost_window["end_utc"])
+                for row in result["rows"]:
+                    rgn = str(row.get("region") or "Unknown Region")
+                    if selected_region and rgn.lower() != selected_region.lower():
+                        continue
+                    merged[(row["service"], rgn)] += float(row["amount"] or 0)
+                actual_cost_currency = result.get("currency") or actual_cost_currency
+            except Exception as ex:
+                actual_cost_errors.append(f"{acc.account_name}: {ex}")
+        actual_cost_rows = sorted(
+            [{"service": k[0], "region": k[1], "amount": v, "currency": actual_cost_currency} for k, v in merged.items()],
+            key=lambda x: x["amount"], reverse=True
+        )
+        actual_cost_total = sum(x["amount"] for x in actual_cost_rows)
+        actual_cost_window = f"{local_label(cost_window['start_utc'], '%Y-%m-%d')} to {local_label(cost_window['end_utc'], '%Y-%m-%d')}"
+
+    # AI-style forecasting and optimization heuristics for AWS scope
+    base_period_cost = total_monthly * period_factor
+    if actual_cost_total is not None and actual_cost_total > 0:
+        base_period_cost = float(actual_cost_total)
+    daily_cost = base_period_cost / max(float(cost_window["days"]), 1.0)
+    normalized_monthly_cost = daily_cost * 30.0
+    top_service_share = 0.0
+    if by_service_rows and total_monthly > 0:
+        top_service_share = float(by_service_rows[0]["monthly_cost"] / max(total_monthly, 1e-9))
+    storage_share = (total_storage / max(total_monthly, 1e-9)) if total_monthly > 0 else 0.0
+    db_share = (total_database / max(total_monthly, 1e-9)) if total_monthly > 0 else 0.0
+    risk_growth_pct = min(
+        18.0,
+        max(
+            2.0,
+            (top_service_share * 9.0)
+            + (2.0 if len(stopped_billed_rows) > 0 else 0.0)
+            + (1.5 if storage_share > 0.35 else 0.0)
+            + (1.0 if db_share > 0.35 else 0.0),
+        ),
+    )
+    monthly_growth = risk_growth_pct / 100.0
+    forecast_rows = []
+    running = normalized_monthly_cost
+    for i in range(1, 7):
+        running = running * (1.0 + monthly_growth)
+        forecast_rows.append({"label": f"M+{i}", "projected_cost": running, "growth_pct": risk_growth_pct})
+    forecast_annual = sum(r["projected_cost"] for r in forecast_rows[:6]) + (forecast_rows[-1]["projected_cost"] * 6 if forecast_rows else 0.0)
+
+    stopped_billed_monthly = sum(float(r.get("monthly_cost") or 0.0) for r in stopped_billed_rows)
+    top3_monthly = sum(float(x.get("monthly_cost") or 0.0) for x in filtered_rows[:3])
+    potential_savings_monthly = 0.0
+    ai_recommendations = []
+    if stopped_billed_monthly > 0:
+        save = stopped_billed_monthly * 0.70
+        potential_savings_monthly += save
+        ai_recommendations.append({
+            "severity": "High",
+            "area": "Stopped But Billed",
+            "insight": f"{len(stopped_billed_rows)} stopped instance(s) still incur ~${stopped_billed_monthly:,.2f}/month.",
+            "action": "Delete idle compute dependencies (EBS, EIP, snapshots) and cleanup unused reservations.",
+            "saving_estimate": save,
+        })
+    if storage_share > 0.35:
+        save = total_storage * 0.18
+        potential_savings_monthly += save
+        ai_recommendations.append({
+            "severity": "Medium",
+            "area": "Storage Heavy Mix",
+            "insight": f"Storage is {storage_share * 100:.1f}% of monthly cost.",
+            "action": "Apply lifecycle rules, move cold data to infrequent/archival tiers, and delete unattached volumes.",
+            "saving_estimate": save,
+        })
+    if top_service_share > 0.55:
+        save = top3_monthly * 0.12
+        potential_savings_monthly += save
+        top_service_name = by_service_rows[0]["name"] if by_service_rows else "Top service"
+        ai_recommendations.append({
+            "severity": "Medium",
+            "area": "Service Concentration",
+            "insight": f"{top_service_name} dominates at {top_service_share * 100:.1f}% of monthly scope cost.",
+            "action": "Right-size top resources and schedule non-critical workloads to reduce runtime hours.",
+            "saving_estimate": save,
+        })
+    if db_share > 0.35:
+        save = total_database * 0.10
+        potential_savings_monthly += save
+        ai_recommendations.append({
+            "severity": "Medium",
+            "area": "Database Spend",
+            "insight": f"Database contributes {db_share * 100:.1f}% of monthly scope cost.",
+            "action": "Tune DB classes/storage/autoscaling and review backup retention policy.",
+            "saving_estimate": save,
+        })
+    if not ai_recommendations:
+        ai_recommendations.append({
+            "severity": "Info",
+            "area": "Stable Cost Profile",
+            "insight": "No strong cost outlier in selected scope.",
+            "action": "Track forecast vs actual weekly and tune top 5 resources by trend.",
+            "saving_estimate": 0.0,
+        })
+
+    ai_targets = []
+    for row in filtered_rows[:8]:
+        monthly = float(row.get("monthly_cost") or 0.0)
+        if monthly <= 0:
+            continue
+        r = row["resource"]
+        hint = "Review rightsizing"
+        if r.resource_type == "instance":
+            hint = "Check instance family/size, schedule, and savings plan fit"
+        elif r.resource_type == "storage":
+            hint = "Tune storage tier/lifecycle and cleanup unattached volumes"
+        elif r.resource_type == "database":
+            hint = "Tune DB class/storage/autoscaling"
+        ai_targets.append({
+            "resource_name": r.resource_name,
+            "service": r.service_name or "-",
+            "resource_group": r.cloud_account.account_name,
+            "region": r.region or "-",
+            "monthly_cost": monthly,
+            "optimization_hint": hint,
+            "possible_reduction_pct": 8 if r.resource_type in {"instance", "database"} else 12,
+        })
+
+    selected_account_id = int(account_id) if account_id.isdigit() else None
+    selected_account = CloudAccount.objects.filter(id=selected_account_id, provider="AWS").first() if selected_account_id else None
+    accounts = CloudAccount.objects.filter(provider="AWS").order_by("account_name")
+    context = {
+        "accounts": accounts,
+        "selected_account_id": selected_account_id,
+        "selected_account": selected_account,
+        "selected_region": selected_region,
+        "cost_period_key": cost_window["key"],
+        "cost_period_label": cost_window["label"],
+        "cost_days": cost_window["days"],
+        "table_type": table_type,
+        "table_state": table_state,
+        "table_cost": table_cost,
+        "top_accounts": top_accounts,
+        "top_regions": top_regions,
+        "by_service_rows": by_service_rows,
+        "by_type": [{"name": k, "monthly_cost": v} for k, v in sorted(by_type.items())],
+        "total_monthly": total_monthly,
+        "annual_run_rate": total_monthly * 12.0,
+        "period_total": total_monthly * period_factor,
+        "period_instance": total_instance * period_factor,
+        "period_storage": total_storage * period_factor,
+        "period_database": total_database * period_factor,
+        "period_networking": total_networking * period_factor,
+        "period_object_storage": total_object_storage * period_factor,
+        "period_other": total_other * period_factor,
+        "ai_base_period_cost": base_period_cost,
+        "ai_daily_cost": daily_cost,
+        "ai_normalized_monthly": normalized_monthly_cost,
+        "ai_risk_growth_pct": risk_growth_pct,
+        "ai_forecast_rows": forecast_rows,
+        "ai_forecast_annual": forecast_annual,
+        "ai_recommendations": ai_recommendations,
+        "ai_targets": ai_targets,
+        "ai_potential_savings_monthly": potential_savings_monthly,
+        "resource_rows_full": filtered_rows[:500],
+        "top_resources": filtered_rows[:20],
+        "resource_count": len(rows),
+        "filtered_resource_count": len(filtered_rows),
+        "stopped_no_cost_rows": stopped_no_cost_rows[:200],
+        "stopped_billed_rows": stopped_billed_rows[:200],
+        "sync_messages": sync_messages,
+        "sync_errors": sync_errors,
+        "actual_cost": actual_cost,
+        "actual_cost_rows": actual_cost_rows,
+        "actual_cost_total": actual_cost_total,
+        "actual_cost_currency": actual_cost_currency,
+        "actual_cost_window": actual_cost_window,
+        "actual_cost_errors": actual_cost_errors,
+        "no_discovery_data": len(rows) == 0,
+    }
+    return render(request, "aws_cloud_cost.html", context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def sqlserver_dashboard(request):
+    hours = int(request.GET.get('hours', 24))
+    start_time, end_time = get_time_range(hours)
+
+    agents_qs = Agent.objects.filter(db_type="SQLServer").order_by('agent_name')
+    metrics = AgentMetric.objects.filter(
+        agent_name__in=agents_qs.values_list('agent_name', flat=True),
+        timestamp__range=[start_time, end_time]
+    ).order_by('-timestamp')
+
+    latest_by_agent = {}
+    for m in metrics:
+        if m.agent_name not in latest_by_agent:
+            latest_by_agent[m.agent_name] = m
+
+    snap_map = {}
+    snaps = SqlServerDbSnapshot.objects.filter(
+        agent_name__in=agents_qs.values_list('agent_name', flat=True),
+        timestamp__range=[start_time, end_time]
+    ).order_by('-timestamp')
+    for s in snaps:
+        if s.agent_name not in snap_map:
+            snap_map[s.agent_name] = s
+
+    now = timezone.now()
+    rows = []
+    health_counts = {"healthy": 0, "warning": 0, "critical": 0}
+    online_count = 0
+    offline_count = 0
+    for agent in agents_qs:
+        hb = agent.last_heartbeat
+        is_online = bool(hb and (now - hb).total_seconds() <= 120)
+        if is_online:
+            online_count += 1
+        else:
+            offline_count += 1
+        latest = latest_by_agent.get(agent.agent_name)
+        snap = snap_map.get(agent.agent_name)
+        status = "Offline"
+        if is_online:
+            status = "Online"
+        offline_seconds = int((now - hb).total_seconds()) if (hb and not is_online) else 0
+        health = "healthy"
+        if latest:
+            health, _ = get_health_status(latest.db_cpu, latest.host_cpu, latest.host_memory, latest.active_sessions)
+        health_counts[health] += 1
+        rows.append({
+            "agent_name": agent.agent_name,
+            "hostname": agent.hostname,
+            "ip_address": agent.ip_address,
+            "environment": agent.environment,
+            "status": status,
+            "is_online": is_online,
+            "last_heartbeat": hb,
+            "offline_duration": format_seconds(offline_seconds) if offline_seconds else "-",
+            "db_cpu": float(getattr(latest, "db_cpu", 0) or 0),
+            "host_cpu": float(getattr(latest, "host_cpu", 0) or 0),
+            "sessions": int(getattr(latest, "active_sessions", 0) or 0),
+            "instance_name": (snap.db_overview or {}).get("instance_name", "-") if snap else "-",
+            "sql_version": (snap.db_overview or {}).get("product_version", "-") if snap else "-",
+            "health": health,
+        })
+
+    context = {
+        "hours": hours,
+        "time_options": [1, 6, 24, 7 * 24],
+        "rows": rows,
+        "online_count": online_count,
+        "offline_count": offline_count,
+        "health_counts": health_counts,
+    }
+    return render(request, "sqlserver_dashboard.html", context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def sqlserver_agent_detail(request, agent_name):
+    hours = int(request.GET.get('hours', 24))
+    start_time, end_time = get_time_range(hours)
+
+    metrics = AgentMetric.objects.filter(
+        agent_name=agent_name,
+        timestamp__range=[start_time, end_time]
+    ).order_by('-timestamp')
+    if not metrics.exists():
+        return render(request, "sqlserver_agent_detail.html", {"error": "No SQL Server data found", "agent_name": agent_name})
+
+    chart_rows = list(reversed(list(metrics[:80])))
+    chart_data = {
+        "timestamps": [local_label(m.timestamp) for m in chart_rows],
+        "timestamps_iso": [m.timestamp.isoformat() for m in chart_rows],
+        "metric_ids": [m.id for m in chart_rows],
+        "db_cpu": [float(m.db_cpu or 0) for m in chart_rows],
+        "host_cpu": [float(m.host_cpu or 0) for m in chart_rows],
+        "host_memory": [float(m.host_memory or 0) for m in chart_rows],
+        "sessions": [int(m.active_sessions or 0) for m in chart_rows],
+        "reads_m": [float(m.logical_reads or 0) / 1000000.0 for m in chart_rows],
+    }
+
+    latest_metric = metrics.first()
+    latest_snapshot = SqlServerDbSnapshot.objects.filter(
+        agent_name=agent_name,
+        timestamp__range=[start_time, end_time]
+    ).order_by('-timestamp').first()
+    if latest_snapshot is None:
+        latest_snapshot = SqlServerDbSnapshot.objects.filter(agent_name=agent_name).order_by('-timestamp').first()
+
+    top_sql = SqlPerformanceMetric.objects.filter(
+        agent_name=agent_name,
+        timestamp__range=[start_time, end_time]
+    ).order_by('-cpu_time_delta', '-elapsed_time_delta')[:20]
+
+    top_waits = WaitSqlSample.objects.filter(
+        agent_name=agent_name,
+        timestamp__range=[start_time, end_time]
+    ).values('event').annotate(
+        total_sessions=Sum('session_count'),
+        unique_sql=Count('sql_id', distinct=True)
+    ).order_by('-total_sessions')[:20]
+
+    stats = metrics.aggregate(
+        avg_db_cpu=Avg('db_cpu'),
+        max_db_cpu=Max('db_cpu'),
+        avg_host_cpu=Avg('host_cpu'),
+        max_host_cpu=Max('host_cpu'),
+        avg_sessions=Avg('active_sessions'),
+        max_sessions=Max('active_sessions'),
+    )
+
+    section_status = {
+        "db_overview": "healthy",
+        "resource": "healthy",
+        "session": "healthy",
+        "sql": "healthy",
+        "storage": "healthy",
+        "dataguard": "healthy",
+        "locks": "healthy",
+        "background": "healthy",
+        "redo": "healthy",
+        "backup": "healthy",
+        "security": "healthy",
+        "alerts": "healthy",
+        "config": "healthy",
+    }
+    health_improvements = []
+    snap = latest_snapshot
+    if snap:
+        ru = snap.resource_utilization or {}
+        sa = snap.session_activity or {}
+        st = snap.storage or {}
+        dg = (snap.dataguard or {}).get("always_on_groups", [])
+        lc = snap.locks_contention or {}
+        bg = (snap.background_process or {}).get("services", [])
+        rd = snap.redo_archive or {}
+        bk = snap.backup_sqlserver or {}
+        sec = snap.security or {}
+        al = snap.alerts or {}
+        cfg = snap.configuration or {}
+
+        if float(ru.get("host_cpu_usage_pct") or 0) > 90 or float(ru.get("db_cpu_pct") or 0) > 90:
+            section_status["resource"] = "critical"
+            health_improvements.append("CPU is high. Review top SQL and OS process contention.")
+        elif float(ru.get("host_cpu_usage_pct") or 0) > 75 or float(ru.get("db_cpu_pct") or 0) > 75:
+            section_status["resource"] = "warning"
+            health_improvements.append("CPU is elevated. Monitor and tune hot SQL.")
+
+        if int(sa.get("blocked_sessions") or 0) > 0:
+            section_status["session"] = "warning"
+            health_improvements.append("Blocked sessions detected. Investigate blocking chains.")
+        if int(sa.get("active_sessions") or 0) > 200:
+            section_status["session"] = "critical"
+            health_improvements.append("High concurrent activity detected.")
+
+        if len(top_sql) > 0 and int(getattr(top_sql[0], "cpu_time_delta", 0) or 0) > 300000000:
+            section_status["sql"] = "warning"
+            health_improvements.append("Top SQL CPU delta is high. Validate plans for top SQL IDs.")
+
+        dbs = st.get("databases", []) if isinstance(st, dict) else []
+        if any(float(d.get("total_mb") or 0) > 1024 * 1024 for d in dbs):
+            section_status["storage"] = "warning"
+            health_improvements.append("Large database file footprint detected. Review growth strategy.")
+
+        if dg:
+            if any(str(x.get("sync_health", "")).upper() not in ("HEALTHY", "HEALTHY_NORMAL") for x in dg):
+                section_status["dataguard"] = "warning"
+                health_improvements.append("Always On synchronization health is not fully healthy.")
+
+        if int(lc.get("blocking_locks") or 0) > 0:
+            section_status["locks"] = "warning"
+            health_improvements.append("Blocking requests detected in SQL Server.")
+
+        if bg and any(str(s.get("status", "")).upper() not in ("RUNNING", "ONLINE") for s in bg):
+            section_status["background"] = "warning"
+            health_improvements.append("Some SQL Server services are not running.")
+
+        log_space = rd.get("log_space", []) if isinstance(rd, dict) else []
+        if any(float(x.get("log_used_pct") or 0) > 90 for x in log_space):
+            section_status["redo"] = "critical"
+            health_improvements.append("Transaction log usage exceeded 90% on one or more databases.")
+        elif any(float(x.get("log_used_pct") or 0) > 80 for x in log_space):
+            section_status["redo"] = "warning"
+            health_improvements.append("Transaction log usage is elevated.")
+
+        if str(bk.get("last_backup_status") or "").upper() != "COMPLETED":
+            section_status["backup"] = "warning"
+            health_improvements.append("Latest SQL Server backup status is not confirmed as completed.")
+
+        if int(sec.get("disabled_logins") or 0) > 0 or int(sec.get("no_policy_logins") or 0) > 0:
+            section_status["security"] = "warning"
+            health_improvements.append("Security baseline issues found in SQL logins.")
+
+        recent_alerts = al.get("recent_alerts", []) if isinstance(al, dict) else []
+        if len(recent_alerts) > 0:
+            section_status["alerts"] = "warning"
+            health_improvements.append("Recent SQL Server alerts found. Review and resolve.")
+
+        non_defaults = cfg.get("non_default_parameters", []) if isinstance(cfg, dict) else []
+        if len(non_defaults) > 15:
+            section_status["config"] = "warning"
+            health_improvements.append("High configuration drift detected in SQL Server settings.")
+    else:
+        health_improvements.append("No SQL Server snapshot found in selected range; keep agent running.")
+
+    context = {
+        "agent_name": agent_name,
+        "hours": hours,
+        "time_options": [1, 6, 24, 7 * 24],
+        "stats": stats,
+        "latest_metric": latest_metric,
+        "latest_snapshot": latest_snapshot,
+        "top_sql": top_sql,
+        "top_waits": top_waits,
+        "section_status": section_status,
+        "health_improvements": health_improvements,
+        "chart_data": json.dumps(chart_data),
+    }
+    return render(request, "sqlserver_agent_detail.html", context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def status_breakdown(request, level):
+    hours = int(request.GET.get('hours', 24))
+    start_time, end_time = get_time_range(hours)
+    level = (level or "").lower()
+    if level not in ("healthy", "warning", "critical"):
+        level = "warning"
+
+    env_filter = request.GET.get('environment', '').strip()
+    os_filter = request.GET.get('os_type', '').strip()
+    agent_status_filter = request.GET.get('agent_status', '').strip().lower()
+    instance_type_filter = request.GET.get('instance_type', '').strip()
+
+    agents_qs = Agent.objects.all().order_by('agent_name')
+    if env_filter:
+        agents_qs = agents_qs.filter(environment=env_filter)
+    if os_filter:
+        agents_qs = agents_qs.filter(os_type=os_filter)
+
+    now = timezone.now()
+    allowed_agent_names = set()
+    for agent in agents_qs:
+        hb = agent.last_heartbeat
+        current_status = "offline"
+        if hb and (now - hb).total_seconds() <= 120:
+            current_status = "online"
+        if agent_status_filter and agent_status_filter != current_status:
+            continue
+        if instance_type_filter:
+            latest_instance = InstanceMetric.objects.filter(agent=agent).order_by('-timestamp').first()
+            if not latest_instance or latest_instance.instance_type != instance_type_filter:
+                continue
+        allowed_agent_names.add(agent.agent_name)
+
+    metrics = AgentMetric.objects.filter(
+        timestamp__range=[start_time, end_time],
+        agent_name__in=allowed_agent_names
+    ).order_by('-timestamp')
+    latest_by_agent = {}
+    for m in metrics:
+        if m.agent_name not in latest_by_agent:
+            latest_by_agent[m.agent_name] = m
+
+    rows = []
+    for agent_name, metric in latest_by_agent.items():
+        agent = Agent.objects.filter(agent_name=agent_name).first()
+        hb_age = None
+        if agent and agent.last_heartbeat:
+            hb_age = (now - agent.last_heartbeat).total_seconds()
+        status, _ = get_health_status(metric.db_cpu, metric.host_cpu, metric.host_memory, metric.active_sessions)
+        if status != level:
+            continue
+        reasons = _agent_status_reason_items(metric, hb_age)
+        active_incidents = Incident.objects.filter(
+            agent__agent_name=agent_name,
+            is_active=True
+        ).order_by('-start_time')[:5]
+        rows.append({
+            "agent_name": agent_name,
+            "metric_id": metric.id,
+            "timestamp": metric.timestamp,
+            "db_cpu": metric.db_cpu,
+            "host_cpu": metric.host_cpu,
+            "host_memory": metric.host_memory,
+            "active_sessions": metric.active_sessions,
+            "reasons": reasons,
+            "incidents": list(active_incidents),
+        })
+
+    rows.sort(key=lambda x: (x["db_cpu"], x["host_cpu"], x["host_memory"], x["active_sessions"]), reverse=True)
+    context = {
+        "level": level,
+        "rows": rows,
+        "hours": hours,
+        "selected_environment": env_filter,
+        "selected_os_type": os_filter,
+        "selected_agent_status": agent_status_filter,
+        "selected_instance_type": instance_type_filter,
+        "time_options": [1, 6, 24, 7*24],
+    }
+    return render(request, "status_breakdown.html", context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def agent_detail(request, agent_name):
+    """Drill-down view for specific agent"""
+    hours = int(request.GET.get('hours', 24))
+    start_time, end_time = get_time_range(hours)
+    
+    # Get agent metrics
+    metrics = AgentMetric.objects.filter(
+        agent_name=agent_name,
+        timestamp__range=[start_time, end_time]
+    ).order_by('-timestamp')
+    
+    if not metrics.exists():
+        return render(request, 'agent_detail.html', {'error': 'No data found'})
+    
+    # Statistics
+    stats = metrics.aggregate(
+        avg_cpu=Avg('db_cpu'),
+        max_cpu=Max('db_cpu'),
+        min_cpu=Min('db_cpu'),
+        avg_sessions=Avg('active_sessions'),
+        max_sessions=Max('active_sessions'),
+        avg_reads=Avg('logical_reads'),
+        max_reads=Max('logical_reads'),
+        avg_host_cpu=Avg('host_cpu'),
+        avg_host_memory=Avg('host_memory'),
+    )
+    
+    # Chart data
+    chart_metrics = metrics[:50]
+    chart_rows = list(reversed(chart_metrics))
+    raw_cpu_series = [float(m.db_cpu or 0) for m in chart_rows]
+    smoothed_cpu_series = smooth_zero_series(raw_cpu_series)
+    chart_data = {
+        'timestamps': [local_label(m.timestamp) for m in chart_rows],
+        'timestamps_iso': [m.timestamp.isoformat() for m in chart_rows],
+        'metric_ids': [m.id for m in chart_rows],
+        'db_cpu': smoothed_cpu_series,
+        'db_cpu_raw': raw_cpu_series,
+        'host_cpu': [m.host_cpu for m in chart_rows],
+        'active_sessions': [m.active_sessions for m in chart_rows],
+        'host_memory': [m.host_memory for m in chart_rows],
+        'logical_reads': [m.logical_reads/1000000 for m in chart_rows],  # In millions
+    }
+    
+    # Issues for this agent
+    issues = get_issues(metrics)
+    
+    # Peak hours analysis
+    peak_hours = {}
+    for metric in metrics:
+        hour = local_label(metric.timestamp, '%H:00')
+        if hour not in peak_hours:
+            peak_hours[hour] = []
+        peak_hours[hour].append(metric.db_cpu)
+    
+    peak_analysis = {
+        hour: {
+            'avg': sum(cpus)/len(cpus),
+            'max': max(cpus),
+            'count': len(cpus)
+        }
+        for hour, cpus in peak_hours.items()
+    }
+
+    latest_system = SystemMetric.objects.filter(
+        agent__agent_name=agent_name,
+        timestamp__range=[start_time, end_time]
+    ).order_by('-timestamp').first()
+
+    oracle_snapshots = OracleDbSnapshot.objects.filter(
+        agent_name=agent_name,
+        timestamp__range=[start_time, end_time]
+    ).order_by('-timestamp')
+    latest_oracle_snapshot = oracle_snapshots.first()
+    snapshot_range_fallback = False
+    if latest_oracle_snapshot is None:
+        latest_oracle_snapshot = OracleDbSnapshot.objects.filter(agent_name=agent_name).order_by('-timestamp').first()
+        snapshot_range_fallback = latest_oracle_snapshot is not None
+        if snapshot_range_fallback:
+            oracle_snapshots = OracleDbSnapshot.objects.filter(agent_name=agent_name).order_by('-timestamp')[:120]
+
+    io_trend_points = list(reversed(list(oracle_snapshots[:60])))
+    io_chart_data = {
+        "timestamps": [local_label(p.timestamp) for p in io_trend_points],
+        "timestamps_iso": [p.timestamp.isoformat() for p in io_trend_points],
+        "physical_reads_per_sec": [float((p.resource_utilization or {}).get("physical_reads_per_sec", 0)) for p in io_trend_points],
+        "physical_writes_per_sec": [float((p.resource_utilization or {}).get("physical_writes_per_sec", 0)) for p in io_trend_points],
+        "db_time_per_sec": [float((p.resource_utilization or {}).get("db_time_per_sec", 0)) for p in io_trend_points],
+        "health_score": [float(p.health_score or 0) for p in io_trend_points],
+    }
+
+    # Lightweight forecast/anomaly baseline
+    cpu_series = [float(x) for x in chart_data['db_cpu']]
+    host_cpu_series = [float(x) for x in chart_data['host_cpu']]
+    session_series = [float(x) for x in chart_data['active_sessions']]
+    health_series = io_chart_data["health_score"]
+
+    def moving_avg(vals, n=5):
+        if not vals:
+            return 0
+        tail = vals[-n:] if len(vals) >= n else vals
+        return sum(tail) / len(tail)
+
+    def linear_slope(vals):
+        n = len(vals)
+        if n < 2:
+            return 0.0
+        x_mean = (n - 1) / 2.0
+        y_mean = sum(vals) / n
+        num = sum((i - x_mean) * (vals[i] - y_mean) for i in range(n))
+        den = sum((i - x_mean) ** 2 for i in range(n))
+        return (num / den) if den else 0.0
+
+    def average_interval_seconds(rows):
+        if len(rows) < 2:
+            return 60.0
+        diffs = []
+        for i in range(1, len(rows)):
+            d = (rows[i].timestamp - rows[i - 1].timestamp).total_seconds()
+            if d > 0:
+                diffs.append(d)
+        return (sum(diffs) / len(diffs)) if diffs else 60.0
+
+    interval_seconds = average_interval_seconds(chart_rows)
+    samples_per_day = max(1.0, 86400.0 / interval_seconds)
+
+    cpu_slope = linear_slope(cpu_series)
+    host_cpu_slope = linear_slope(host_cpu_series)
+    sess_slope = linear_slope(session_series)
+    health_slope = linear_slope(health_series)
+
+    cpu_base = moving_avg(cpu_series, 6)
+    host_cpu_base = moving_avg(host_cpu_series, 6)
+    sess_base = moving_avg(session_series, 6)
+    health_base = moving_avg(health_series, 6)
+
+    # 7-day forecast (simple trend + smoothing baseline)
+    cpu_forecast = [max(0.0, min(100.0, cpu_base + (cpu_slope * samples_per_day * d))) for d in range(1, 8)]
+    host_cpu_forecast = [max(0.0, min(100.0, host_cpu_base + (host_cpu_slope * samples_per_day * d))) for d in range(1, 8)]
+    session_forecast = [max(0.0, sess_base + (sess_slope * samples_per_day * d)) for d in range(1, 8)]
+    health_forecast = [max(0.0, min(100.0, health_base + (health_slope * samples_per_day * d))) for d in range(1, 8)]
+
+    cpu_anomalies = [i for i, v in enumerate(cpu_series) if v > (moving_avg(cpu_series, 12) * 1.5 if cpu_series else 0) and v > 80]
+    host_cpu_anomalies = [i for i, v in enumerate(host_cpu_series) if v > (moving_avg(host_cpu_series, 12) * 1.4 if host_cpu_series else 0) and v > 75]
+    session_anomalies = [i for i, v in enumerate(session_series) if v > (moving_avg(session_series, 12) * 1.6 if session_series else 0) and v > 120]
+
+    def days_to_threshold(current, slope_per_day, threshold):
+        if slope_per_day <= 0:
+            return None
+        rem = threshold - current
+        if rem <= 0:
+            return 0
+        days = rem / slope_per_day
+        if days > 180:
+            return None
+        return int(days) + (1 if days % 1 else 0)
+
+    cpu_current = cpu_series[-1] if cpu_series else 0
+    host_cpu_current = host_cpu_series[-1] if host_cpu_series else 0
+    sess_current = session_series[-1] if session_series else 0
+    cpu_slope_per_day = cpu_slope * samples_per_day
+    host_cpu_slope_per_day = host_cpu_slope * samples_per_day
+    sess_slope_per_day = sess_slope * samples_per_day
+
+    cpu_warn_days = days_to_threshold(cpu_current, cpu_slope_per_day, 80)
+    cpu_crit_days = days_to_threshold(cpu_current, cpu_slope_per_day, 95)
+    host_cpu_warn_days = days_to_threshold(host_cpu_current, host_cpu_slope_per_day, 75)
+    host_cpu_crit_days = days_to_threshold(host_cpu_current, host_cpu_slope_per_day, 90)
+    sess_warn_days = days_to_threshold(sess_current, sess_slope_per_day, 150)
+    sess_crit_days = days_to_threshold(sess_current, sess_slope_per_day, 200)
+
+    ai_recommendations = []
+    if cpu_crit_days is not None and cpu_crit_days <= 7:
+        ai_recommendations.append("CPU may cross 95% within 7 days. Start SQL tuning for top CPU SQL IDs and allocate more CPU headroom.")
+    elif cpu_warn_days is not None and cpu_warn_days <= 14:
+        ai_recommendations.append("CPU may cross 80% in the near term. Plan workload scheduling and session throttling.")
+    else:
+        ai_recommendations.append("CPU trend is stable. Keep monitoring top SQL and maintain current capacity buffer.")
+
+    if sess_crit_days is not None and sess_crit_days <= 7:
+        ai_recommendations.append("Active sessions may exceed 200 within 7 days. Review connection pool limits and burst workloads.")
+    elif sess_warn_days is not None and sess_warn_days <= 14:
+        ai_recommendations.append("Active sessions may cross 150 soon. Validate application concurrency controls.")
+    else:
+        ai_recommendations.append("Session growth is under control for now.")
+
+    if len(cpu_anomalies) >= 3:
+        ai_recommendations.append("Frequent CPU anomalies detected. Correlate anomaly timestamps with wait events and SQL plan changes.")
+    if host_cpu_crit_days is not None and host_cpu_crit_days <= 7:
+        ai_recommendations.append("Host CPU may cross 90% within 7 days. Plan compute scaling and OS-level workload balancing.")
+    elif host_cpu_warn_days is not None and host_cpu_warn_days <= 14:
+        ai_recommendations.append("Host CPU may cross 75% soon. Evaluate headroom before next workload cycle.")
+    if len(host_cpu_anomalies) >= 3:
+        ai_recommendations.append("Frequent host CPU anomalies detected. Correlate with batch jobs, backup windows, and OS process spikes.")
+    if len(session_anomalies) >= 3:
+        ai_recommendations.append("Frequent session anomalies detected. Check spikes against deployment/job schedules.")
+
+    ai_confidence = max(45, min(92, int(55 + min(len(cpu_series), 90) * 0.35 - (len(cpu_anomalies) + len(host_cpu_anomalies) + len(session_anomalies)) * 2)))
+    if ai_confidence < 60:
+        ai_recommendations.append("Prediction confidence is moderate due to volatile behavior. Increase history window for better estimates.")
+
+    action_plan = []
+
+    def add_plan(phase, owner, action, impact, priority):
+        action_plan.append({
+            "phase": phase,
+            "owner": owner,
+            "action": action,
+            "impact": impact,
+            "priority": priority,
+        })
+
+    # NOW
+    if cpu_crit_days is not None and cpu_crit_days <= 7:
+        add_plan("Now", "DBA", "Tune top CPU SQL and validate execution plans for the top 5 SQL IDs.", "Reduce immediate CPU saturation risk.", "Critical")
+    if host_cpu_crit_days is not None and host_cpu_crit_days <= 7:
+        add_plan("Now", "Infrastructure", "Scale host CPU resources and isolate non-DB high CPU processes.", "Reduce host-level saturation risk.", "Critical")
+    if sess_crit_days is not None and sess_crit_days <= 7:
+        add_plan("Now", "Application", "Cap connection bursts and enforce pool limits during peak windows.", "Prevent session storms and blocking cascades.", "Critical")
+    if len(cpu_anomalies) >= 3 or len(host_cpu_anomalies) >= 3 or len(session_anomalies) >= 3:
+        add_plan("Now", "DBA", "Correlate anomaly timestamps with wait events and module-level workload spikes.", "Identify root causes behind recurrent spikes.", "Warning")
+
+    # THIS WEEK
+    if cpu_warn_days is not None and cpu_warn_days <= 14:
+        add_plan("This Week", "Infrastructure", "Review host CPU headroom and scale VM/compute if sustained growth continues.", "Avoid near-term CPU threshold breaches.", "Warning")
+    if host_cpu_warn_days is not None and host_cpu_warn_days <= 14:
+        add_plan("This Week", "Infrastructure", "Review host-level CPU utilization by process and rebalance workload placement.", "Prevent compute contention before DB CPU issues escalate.", "Warning")
+    if sess_warn_days is not None and sess_warn_days <= 14:
+        add_plan("This Week", "Application", "Optimize high-concurrency jobs and stagger heavy batch windows.", "Lower peak concurrent sessions.", "Warning")
+    add_plan("This Week", "DBA", "Set alert thresholds for CPU/session early-warning at 75% and 120 sessions.", "Earlier detection before critical breach.", "Info")
+
+    # THIS MONTH
+    add_plan("This Month", "DBA", "Create baseline report for top SQL, wait events, and growth trend by module.", "Improves forecasting confidence and RCA speed.", "Info")
+    add_plan("This Month", "Infrastructure", "Run capacity review using 30-day trend and define scale trigger points.", "Structured capacity planning and budget readiness.", "Info")
+
+    if not action_plan:
+        add_plan("Now", "DBA", "No urgent corrective action required. Continue proactive monitoring.", "Maintain stable performance posture.", "Info")
+
+    ai_data = {
+        "forecast_labels": [f"Day +{i}" for i in range(1, 8)],
+        "cpu_forecast": cpu_forecast,
+        "host_cpu_forecast": host_cpu_forecast,
+        "session_forecast": session_forecast,
+        "health_forecast": health_forecast,
+        "cpu_anomaly_indexes": cpu_anomalies,
+        "host_cpu_anomaly_indexes": host_cpu_anomalies,
+        "session_anomaly_indexes": session_anomalies,
+        "cpu_series": cpu_series,
+        "host_cpu_series": host_cpu_series,
+        "session_series": session_series,
+        "series_labels": chart_data['timestamps'],
+        "series_timestamps_iso": chart_data['timestamps_iso'],
+        "series_metric_ids": chart_data['metric_ids'],
+        "cpu_current": cpu_current,
+        "host_cpu_current": host_cpu_current,
+        "session_current": sess_current,
+        "cpu_slope_per_day": cpu_slope_per_day,
+        "host_cpu_slope_per_day": host_cpu_slope_per_day,
+        "session_slope_per_day": sess_slope_per_day,
+        "cpu_warn_days": cpu_warn_days,
+        "cpu_crit_days": cpu_crit_days,
+        "host_cpu_warn_days": host_cpu_warn_days,
+        "host_cpu_crit_days": host_cpu_crit_days,
+        "session_warn_days": sess_warn_days,
+        "session_crit_days": sess_crit_days,
+        "confidence": ai_confidence,
+        "recommendations": ai_recommendations,
+        "cpu_anomaly_count": len(cpu_anomalies),
+        "host_cpu_anomaly_count": len(host_cpu_anomalies),
+        "session_anomaly_count": len(session_anomalies),
+        "action_plan": action_plan,
+    }
+
+    top_wait_events = WaitSqlSample.objects.filter(
+        agent_name=agent_name,
+        timestamp__range=[start_time, end_time]
+    ).values('event').annotate(
+        total_sessions=Sum('session_count'),
+        unique_sql=Count('sql_id', distinct=True)
+    ).order_by('-total_sessions')[:8]
+
+    top_sql = SqlPerformanceMetric.objects.filter(
+        agent_name=agent_name,
+        timestamp__range=[start_time, end_time]
+    ).order_by('-cpu_time_delta', '-elapsed_time_delta')[:10]
+
+    # AI SQL focus: identify top SQL IDs by cumulative CPU impact in selected range
+    sql_window = SqlPerformanceMetric.objects.filter(
+        agent_name=agent_name,
+        timestamp__range=[start_time, end_time]
+    ).order_by('-timestamp')
+    total_cpu_window = sql_window.aggregate(total=Sum('cpu_time_delta')).get('total') or 0
+    sql_focus_map = {}
+    for row in sql_window[:2000]:
+        sid = row.sql_id
+        if not sid:
+            continue
+        if sid not in sql_focus_map:
+            sql_focus_map[sid] = {
+                "sql_id": sid,
+                "schema": row.parsing_schema_name or "",
+                "module": row.module or "",
+                "total_cpu": 0,
+                "total_elapsed": 0,
+                "total_buffer": 0,
+                "samples": 0,
+            }
+        item = sql_focus_map[sid]
+        item["total_cpu"] += int(row.cpu_time_delta or 0)
+        item["total_elapsed"] += int(row.elapsed_time_delta or 0)
+        item["total_buffer"] += int(row.buffer_gets_delta or 0)
+        item["samples"] += 1
+
+    # Wait event correlation by SQL ID in selected range
+    wait_rows = WaitSqlSample.objects.filter(
+        agent_name=agent_name,
+        timestamp__range=[start_time, end_time]
+    ).values('sql_id', 'event').annotate(total_sessions=Sum('session_count'))
+    wait_by_sql = {}
+    for w in wait_rows:
+        sid = w.get('sql_id')
+        if not sid:
+            continue
+        if sid not in wait_by_sql:
+            wait_by_sql[sid] = []
+        wait_by_sql[sid].append((w.get('event') or "", int(w.get('total_sessions') or 0)))
+
+    ai_sql_focus = sorted(sql_focus_map.values(), key=lambda x: x["total_cpu"], reverse=True)[:12]
+
+    def derive_sql_profile(item):
+        total_cpu = float(item["total_cpu"] or 0)
+        total_elapsed = float(item["total_elapsed"] or 0)
+        total_buffer = float(item["total_buffer"] or 0)
+        samples = max(int(item["samples"] or 1), 1)
+        avg_cpu = total_cpu / samples
+        avg_elapsed = total_elapsed / samples
+        elapsed_to_cpu = (total_elapsed / total_cpu) if total_cpu > 0 else 0
+        buffer_per_cpu = (total_buffer / total_cpu) if total_cpu > 0 else 0
+
+        if elapsed_to_cpu > 2.0 and buffer_per_cpu > 0.05:
+            risk = "I/O Heavy"
+            hint = "Review access paths and indexing; reduce full scans and high buffer gets."
+            kpi = "Buffer gets, physical reads/sec, wait events (User I/O)."
+        elif elapsed_to_cpu > 2.0:
+            risk = "Wait/Latency Bound"
+            hint = "Check wait events for this SQL and investigate lock/network/storage latency."
+            kpi = "Elapsed time delta, top waits, blocking sessions."
+        elif buffer_per_cpu > 0.08:
+            risk = "Logical Read Pressure"
+            hint = "Tune predicates/indexes and consider SQL rewrite to reduce buffer gets."
+            kpi = "Buffer gets delta and cache hit ratio impact."
+        else:
+            risk = "CPU Bound"
+            hint = "Focus on execution plan efficiency and CPU-intensive operations."
+            kpi = "CPU time delta, executions delta, plan stability."
+
+        return {
+            "risk_profile": risk,
+            "tuning_hint": hint,
+            "watch_kpi": kpi,
+            "avg_cpu_per_sample": avg_cpu,
+            "avg_elapsed_per_sample": avg_elapsed,
+            "elapsed_to_cpu_ratio": elapsed_to_cpu,
+            "buffer_per_cpu_ratio": buffer_per_cpu,
+        }
+
+    for item in ai_sql_focus:
+        cpu_pct = (item["total_cpu"] / total_cpu_window * 100.0) if total_cpu_window else 0.0
+        # If we optimize this SQL by 30%, estimate proportional overall CPU improvement.
+        est_overall_gain_pct = cpu_pct * 0.30
+        est_sql_cpu_saved = item["total_cpu"] * 0.30
+        item["cpu_pct"] = cpu_pct
+        item["est_overall_gain_pct"] = est_overall_gain_pct
+        item["est_sql_cpu_saved"] = est_sql_cpu_saved
+        if cpu_pct >= 20:
+            item["focus_level"] = "Critical"
+        elif cpu_pct >= 8:
+            item["focus_level"] = "Warning"
+        else:
+            item["focus_level"] = "Info"
+        prof = derive_sql_profile(item)
+        item.update(prof)
+        item["analysis_confidence"] = min(95, int(45 + item["samples"] * 4 + min(cpu_pct, 30)))
+        top_waits = sorted(wait_by_sql.get(item["sql_id"], []), key=lambda x: x[1], reverse=True)[:2]
+        item["top_wait_events"] = ", ".join([f"{e} ({c})" for e, c in top_waits]) if top_waits else "-"
+        item["priority_score"] = round((cpu_pct * 0.65) + (min(item["samples"], 20) * 0.8), 2)
+
+    ai_sql_summary = {
+        "total_cpu_window": total_cpu_window,
+        "top3_cpu_pct": sum([x["cpu_pct"] for x in ai_sql_focus[:3]]),
+        "max_possible_gain_pct": sum([x["est_overall_gain_pct"] for x in ai_sql_focus[:3]]),
+    }
+    ai_sql_summary["top5_cpu_pct"] = sum([x["cpu_pct"] for x in ai_sql_focus[:5]])
+    ai_sql_summary["max_possible_gain_top5_pct"] = sum([x["est_overall_gain_pct"] for x in ai_sql_focus[:5]])
+
+    fix_queue = []
+    for idx, row in enumerate(sorted(ai_sql_focus, key=lambda x: x["priority_score"], reverse=True)[:7], start=1):
+        fix_queue.append({
+            "rank": idx,
+            "sql_id": row["sql_id"],
+            "focus_level": row["focus_level"],
+            "why_now": f"Contributes {row['cpu_pct']:.1f}% CPU with {row['samples']} samples.",
+            "first_action": row["tuning_hint"],
+            "expected_gain": f"~{row['est_overall_gain_pct']:.2f}% overall CPU if optimized by 30%.",
+            "watch_after_fix": row["watch_kpi"],
+            "confidence": row["analysis_confidence"],
+        })
+
+    section_status, health_improvements = _assess_agent_sections(latest_oracle_snapshot, top_sql)
+    section_label_map = {
+        "db_overview": "Database Overview",
+        "resource": "Resource Utilization",
+        "session": "Session Activity",
+        "sql": "SQL Performance",
+        "tablespace": "Tablespace & Storage",
+        "dataguard": "Data Guard",
+        "locks": "Locks & Contention",
+        "background": "Background Process",
+        "redo": "Redo & Archive",
+        "backup": "Backup & RMAN",
+        "security": "Security",
+        "alerts": "Alerts & Incidents",
+        "config": "Configuration",
+    }
+    section_overview = []
+    counts = {"healthy": 0, "warning": 0, "critical": 0}
+    for key, label in section_label_map.items():
+        sev = section_status.get(key, "healthy")
+        counts[sev] = counts.get(sev, 0) + 1
+        section_overview.append({"key": key, "label": label, "severity": sev})
+
+    section_hints = {}
+    if section_status.get("resource") != "healthy":
+        section_hints["resource"] = f"Host CPU avg {float(stats.get('avg_host_cpu') or 0):.1f}% | Host memory avg {float(stats.get('avg_host_memory') or 0):.1f}%"
+    if section_status.get("session") != "healthy":
+        section_hints["session"] = f"Active sessions peaked at {int(stats.get('max_sessions') or 0)}"
+    if section_status.get("sql") != "healthy":
+        top_sql_row = top_sql[0] if top_sql else None
+        if top_sql_row:
+            section_hints["sql"] = f"Top SQL {top_sql_row.sql_id} CPU delta {int(top_sql_row.cpu_time_delta or 0)}"
+    if section_status.get("tablespace") != "healthy":
+        ts_rows = (latest_oracle_snapshot.tablespace_storage or {}).get("tablespaces", []) if latest_oracle_snapshot else []
+        top_ts = sorted(ts_rows, key=lambda x: float(x.get("used_percent") or 0), reverse=True)
+        if top_ts:
+            section_hints["tablespace"] = f"{top_ts[0].get('tablespace_name', '-')}: {float(top_ts[0].get('used_percent') or 0):.1f}% used"
+    if section_status.get("locks") != "healthy":
+        section_hints["locks"] = f"Blocking locks: {int(lock_summary.get('blocking_locks') or 0)}"
+    if section_status.get("background") != "healthy":
+        bad_bg = [p.get("name") for p in ((latest_oracle_snapshot.background_process or {}).get("processes", []) if latest_oracle_snapshot else []) if int(p.get("running_count") or 0) == 0]
+        section_hints["background"] = f"Not running: {', '.join(bad_bg[:3])}" if bad_bg else "Background process count abnormal"
+    if section_status.get("redo") != "healthy":
+        section_hints["redo"] = f"FRA usage {float((latest_oracle_snapshot.redo_archive or {}).get('fra_usage_pct') or 0):.1f}%"
+    if section_status.get("backup") != "healthy":
+        section_hints["backup"] = f"Last backup status: {str((latest_oracle_snapshot.backup_rman or {}).get('last_backup_status') or '-')}"
+    if section_status.get("security") != "healthy":
+        sec = (latest_oracle_snapshot.security or {}) if latest_oracle_snapshot else {}
+        section_hints["security"] = f"Failed logins 24h: {int(sec.get('failed_login_24h') or 0)} | Locked accounts: {int(sec.get('locked_accounts') or 0)}"
+    if section_status.get("alerts") != "healthy":
+        alerts_cnt = len((latest_oracle_snapshot.alerts or {}).get("recent_alerts", []) if latest_oracle_snapshot else [])
+        section_hints["alerts"] = f"Recent alert log messages: {alerts_cnt}"
+    if section_status.get("config") != "healthy":
+        cfg = (latest_oracle_snapshot.configuration or {}) if latest_oracle_snapshot else {}
+        section_hints["config"] = f"Non-default parameters: {len(cfg.get('non_default_parameters', []) or [])}"
+
+    at_glance_risks = []
+    for s in section_overview:
+        if s["severity"] != "healthy":
+            at_glance_risks.append(f"{s['label']}: {s['severity'].upper()}")
+    for i in issues[:4]:
+        at_glance_risks.append(f"{str(i.get('type', 'Issue'))}: {str(i.get('description', ''))}")
+    for h in health_improvements[:6]:
+        at_glance_risks.append(str(h))
+    at_glance_risks = at_glance_risks[:12]
+
+    issue_section_map = {
+        "High CPU": "resource",
+        "High Session Count": "session",
+        "High Memory Usage": "resource",
+        "High Logical Reads": "sql",
+        "High Elapsed Time": "sql",
+    }
+    issue_rank = {"critical": 3, "warning": 2, "info": 1}
+    issue_cards = []
+    for i in issues:
+        sev = str(i.get("severity", "info")).lower()
+        issue_cards.append({
+            "type": i.get("type", "Issue"),
+            "severity": sev,
+            "description": i.get("description", ""),
+            "action": i.get("action", ""),
+            "section_key": issue_section_map.get(i.get("type", ""), "alerts"),
+            "rank": issue_rank.get(sev, 1),
+        })
+    issue_cards.sort(key=lambda x: x["rank"], reverse=True)
+
+    issue_counts = {
+        "critical": sum(1 for i in issue_cards if i["severity"] == "critical"),
+        "warning": sum(1 for i in issue_cards if i["severity"] == "warning"),
+        "info": sum(1 for i in issue_cards if i["severity"] == "info"),
+    }
+    primary_issue = issue_cards[0] if issue_cards else None
+    hotspot_sections = [s for s in section_overview if s["severity"] != "healthy"][:6]
+    apm_attention_score = (
+        issue_counts["critical"] * 30
+        + issue_counts["warning"] * 15
+        + counts.get("critical", 0) * 8
+        + counts.get("warning", 0) * 4
+    )
+    apm_attention_score = max(0, min(100, int(apm_attention_score)))
+    if issue_counts["critical"] > 0 or counts.get("critical", 0) > 0:
+        apm_attention_state = "Critical"
+    elif issue_counts["warning"] > 0 or counts.get("warning", 0) > 0:
+        apm_attention_state = "Warning"
+    else:
+        apm_attention_state = "Healthy"
+
+    # =========================
+    # Advanced Agent Insights
+    # =========================
+    agent_obj = Agent.objects.filter(agent_name=agent_name).first()
+    latest_metric = metrics.first()
+    metrics_timeline = list(reversed(list(metrics[:500])))
+
+    def metric_spike_score(m):
+        return (
+            max(float(m.db_cpu or 0) - 70.0, 0.0) * 2.0 +
+            max(float(m.host_cpu or 0) - 70.0, 0.0) * 1.7 +
+            max(float(m.host_memory or 0) - 70.0, 0.0) * 1.0 +
+            max(float(m.active_sessions or 0) - 100.0, 0.0) * 0.25
+        )
+
+    scored_spikes = sorted(
+        [{"metric": m, "score": round(metric_spike_score(m), 2)} for m in metrics_timeline],
+        key=lambda x: x["score"],
+        reverse=True
+    )
+    explain_spike = scored_spikes[0] if scored_spikes else None
+
+    # Top change since last hour vs previous hour
+    now_ts = timezone.now()
+    l1_start = now_ts - timedelta(hours=1)
+    l2_start = now_ts - timedelta(hours=2)
+    last_hour_qs = AgentMetric.objects.filter(agent_name=agent_name, timestamp__range=[l1_start, now_ts])
+    prev_hour_qs = AgentMetric.objects.filter(agent_name=agent_name, timestamp__range=[l2_start, l1_start])
+    last_hour_avg = last_hour_qs.aggregate(
+        db_cpu=Avg('db_cpu'),
+        host_cpu=Avg('host_cpu'),
+        host_memory=Avg('host_memory'),
+        active_sessions=Avg('active_sessions'),
+        logical_reads=Avg('logical_reads'),
+    )
+    prev_hour_avg = prev_hour_qs.aggregate(
+        db_cpu=Avg('db_cpu'),
+        host_cpu=Avg('host_cpu'),
+        host_memory=Avg('host_memory'),
+        active_sessions=Avg('active_sessions'),
+        logical_reads=Avg('logical_reads'),
+    )
+
+    def _safe(v):
+        return float(v or 0)
+
+    change_rows = []
+    for key, label, unit in [
+        ("db_cpu", "DB CPU", "%"),
+        ("host_cpu", "Host CPU", "%"),
+        ("host_memory", "Host Memory", "%"),
+        ("active_sessions", "Active Sessions", ""),
+        ("logical_reads", "Logical Reads", ""),
+    ]:
+        cur = _safe(last_hour_avg.get(key))
+        prv = _safe(prev_hour_avg.get(key))
+        delta = cur - prv
+        pct = (delta / prv * 100.0) if prv else (100.0 if cur > 0 else 0.0)
+        change_rows.append({
+            "metric": label,
+            "unit": unit,
+            "current": cur,
+            "previous": prv,
+            "delta": delta,
+            "delta_pct": pct,
+        })
+    change_rows.sort(key=lambda x: abs(x["delta"]), reverse=True)
+
+    # Before vs After window comparison
+    def fmt_local(dt):
+        if not dt:
+            return ""
+        return dt.astimezone(timezone.get_current_timezone()).strftime("%Y-%m-%dT%H:%M")
+
+    before_start_raw = request.GET.get("before_start", "")
+    before_end_raw = request.GET.get("before_end", "")
+    after_start_raw = request.GET.get("after_start", "")
+    after_end_raw = request.GET.get("after_end", "")
+    fix_at_raw = request.GET.get("fix_at", "")
+
+    before_start = parse_point_time(before_start_raw)
+    before_end = parse_point_time(before_end_raw)
+    after_start = parse_point_time(after_start_raw)
+    after_end = parse_point_time(after_end_raw)
+    fix_at = parse_point_time(fix_at_raw)
+
+    compare_error = ""
+    compare_result = None
+
+    def window_agg(s, e):
+        q = AgentMetric.objects.filter(agent_name=agent_name, timestamp__range=[s, e])
+        return q.aggregate(
+            samples=Count('id'),
+            db_cpu=Avg('db_cpu'),
+            host_cpu=Avg('host_cpu'),
+            host_memory=Avg('host_memory'),
+            active_sessions=Avg('active_sessions'),
+            logical_reads=Avg('logical_reads'),
+        )
+
+    if before_start and before_end and after_start and after_end:
+        if before_end <= before_start or after_end <= after_start:
+            compare_error = "Invalid compare window: end must be greater than start."
+        else:
+            b = window_agg(before_start, before_end)
+            a = window_agg(after_start, after_end)
+            compare_result = {
+                "before": b,
+                "after": a,
+                "delta_db_cpu": _safe(a.get("db_cpu")) - _safe(b.get("db_cpu")),
+                "delta_host_cpu": _safe(a.get("host_cpu")) - _safe(b.get("host_cpu")),
+                "delta_memory": _safe(a.get("host_memory")) - _safe(b.get("host_memory")),
+                "delta_sessions": _safe(a.get("active_sessions")) - _safe(b.get("active_sessions")),
+                "delta_reads": _safe(a.get("logical_reads")) - _safe(b.get("logical_reads")),
+            }
+
+    # What improved after fix timestamp (default 60 min window)
+    fix_compare = None
+    if fix_at:
+        pre_s = fix_at - timedelta(minutes=60)
+        pre_e = fix_at
+        post_s = fix_at
+        post_e = fix_at + timedelta(minutes=60)
+        pre = window_agg(pre_s, pre_e)
+        post = window_agg(post_s, post_e)
+        fix_compare = {
+            "fix_at": fix_at,
+            "pre": pre,
+            "post": post,
+            "improved_db_cpu": _safe(pre.get("db_cpu")) - _safe(post.get("db_cpu")),
+            "improved_host_cpu": _safe(pre.get("host_cpu")) - _safe(post.get("host_cpu")),
+            "improved_sessions": _safe(pre.get("active_sessions")) - _safe(post.get("active_sessions")),
+        }
+
+    # Blocking tree / lock hints
+    blocking_details = []
+    if latest_metric:
+        wait_at_snapshot = WaitSqlSample.objects.filter(snapshot=latest_metric).values('event', 'sql_id').annotate(
+            total_sessions=Sum('session_count')
+        ).order_by('-total_sessions')[:20]
+        for row in wait_at_snapshot:
+            if "lock" in str(row.get("event") or "").lower() or "enq" in str(row.get("event") or "").lower():
+                blocking_details.append(row)
+    lock_summary = (latest_oracle_snapshot.locks_contention if latest_oracle_snapshot else {}) or {}
+
+    # SQL plan change alerts
+    plan_change_alerts = list(
+        SqlPerformanceMetric.objects.filter(
+            agent_name=agent_name,
+            timestamp__range=[start_time, end_time]
+        ).exclude(plan_hash_value__isnull=True).exclude(plan_hash_value=0).values('sql_id').annotate(
+            plan_count=Count('plan_hash_value', distinct=True),
+            samples=Count('id'),
+            max_elapsed=Max('elapsed_time_delta'),
+            max_cpu=Max('cpu_time_delta'),
+        ).filter(plan_count__gt=1).order_by('-plan_count', '-max_elapsed')[:20]
+    )
+
+    # Workload heatmap day x hour
+    hour_map = defaultdict(lambda: defaultdict(list))
+    for m in metrics_timeline:
+        day_key = local_label(m.timestamp, "%Y-%m-%d")
+        hour_map[day_key][m.timestamp.hour].append(float(m.db_cpu or 0))
+    heatmap_rows = []
+    for day in sorted(hour_map.keys()):
+        cols = []
+        for h in range(24):
+            vals = hour_map[day].get(h, [])
+            avg = (sum(vals) / len(vals)) if vals else 0.0
+            cols.append(round(avg, 2))
+        heatmap_rows.append({"day": day, "hours": cols})
+
+    # Host process correlation for top spikes
+    process_correlation = []
+    if agent_obj:
+        for row in scored_spikes[:8]:
+            m = row["metric"]
+            p_rows = ProcessSample.objects.filter(
+                agent=agent_obj,
+                timestamp__range=[m.timestamp - timedelta(minutes=2), m.timestamp + timedelta(minutes=2)]
+            ).order_by('-cpu_percent', '-memory_percent')[:5]
+            process_correlation.append({
+                "metric": m,
+                "score": row["score"],
+                "processes": list(p_rows),
+            })
+
+    # Capacity headroom cards
+    curr_db_cpu = float(getattr(latest_metric, "db_cpu", 0) or 0)
+    curr_host_cpu = float(getattr(latest_metric, "host_cpu", 0) or 0)
+    curr_mem = float(getattr(latest_metric, "host_memory", 0) or 0)
+    curr_sess = float(getattr(latest_metric, "active_sessions", 0) or 0)
+    capacity_headroom = {
+        "db_cpu_to_80": max(0.0, 80.0 - curr_db_cpu),
+        "db_cpu_to_95": max(0.0, 95.0 - curr_db_cpu),
+        "host_cpu_to_75": max(0.0, 75.0 - curr_host_cpu),
+        "host_cpu_to_90": max(0.0, 90.0 - curr_host_cpu),
+        "memory_to_85": max(0.0, 85.0 - curr_mem),
+        "sessions_to_150": max(0.0, 150.0 - curr_sess),
+        "sessions_to_200": max(0.0, 200.0 - curr_sess),
+    }
+
+    # Runbook suggestions
+    runbook_actions = []
+    if curr_db_cpu > 90 or curr_host_cpu > 90:
+        runbook_actions.append(("Critical", "Reduce CPU pressure", "Tune top SQL + cap concurrency + check host processes."))
+    if curr_sess > 150:
+        runbook_actions.append(("Warning", "Control sessions", "Review app pool settings and stagger heavy jobs."))
+    if lock_summary.get("blocking_locks", 0):
+        runbook_actions.append(("Warning", "Resolve blocking", "Identify blocking sessions and long transactions."))
+    if plan_change_alerts:
+        runbook_actions.append(("Info", "Check plan changes", "Validate plan stability for SQL IDs with multiple plan hash values."))
+    if not runbook_actions:
+        runbook_actions.append(("Info", "No urgent issue", "Continue monitoring; keep weekly RCA review."))
+
+    # SLA impact view
+    sla_month = timezone.now().strftime("%Y-%m")
+    sla_obj = SLASummary.objects.filter(agent=agent_obj, month=sla_month).first() if agent_obj else None
+    downtime_in_window = DowntimeHistory.objects.filter(
+        agent=agent_obj,
+        down_start__lt=end_time
+    ) if agent_obj else DowntimeHistory.objects.none()
+    total_window_downtime = 0
+    for d in downtime_in_window:
+        d_end = d.recovered_at or end_time
+        os = max(d.down_start, start_time)
+        oe = min(d_end, end_time)
+        if oe > os:
+            total_window_downtime += int((oe - os).total_seconds())
+    sla_impact = {
+        "month": sla_month,
+        "uptime_pct": float(getattr(sla_obj, "uptime_percentage", 100.0) or 100.0),
+        "month_downtime_sec": int(getattr(sla_obj, "total_downtime_seconds", 0) or 0),
+        "window_downtime_sec": total_window_downtime,
+    }
+
+    # Data quality indicators
+    data_quality = {
+        "samples": len(metrics_timeline),
+        "avg_interval_sec": 0.0,
+        "missing_intervals_est": 0,
+        "last_sample_age_sec": 0,
+        "stale": False,
+    }
+    if metrics_timeline:
+        intervals = []
+        for i in range(1, len(metrics_timeline)):
+            d = (metrics_timeline[i].timestamp - metrics_timeline[i - 1].timestamp).total_seconds()
+            if d > 0:
+                intervals.append(d)
+        avg_i = (sum(intervals) / len(intervals)) if intervals else 60.0
+        data_quality["avg_interval_sec"] = avg_i
+        miss = 0
+        for d in intervals:
+            if d > (avg_i * 1.8):
+                miss += int(d // avg_i) - 1
+        data_quality["missing_intervals_est"] = max(0, miss)
+        last_age = (timezone.now() - metrics_timeline[-1].timestamp).total_seconds()
+        data_quality["last_sample_age_sec"] = int(last_age)
+        data_quality["stale"] = last_age > max(180, avg_i * 3)
+
+    # Anomaly timeline
+    anomaly_timeline = []
+    for idx in cpu_anomalies:
+        if idx < len(chart_rows):
+            m = chart_rows[idx]
+            anomaly_timeline.append({"type": "DB CPU", "timestamp": m.timestamp, "metric_id": m.id, "value": float(m.db_cpu or 0)})
+    for idx in host_cpu_anomalies:
+        if idx < len(chart_rows):
+            m = chart_rows[idx]
+            anomaly_timeline.append({"type": "Host CPU", "timestamp": m.timestamp, "metric_id": m.id, "value": float(m.host_cpu or 0)})
+    for idx in session_anomalies:
+        if idx < len(chart_rows):
+            m = chart_rows[idx]
+            anomaly_timeline.append({"type": "Sessions", "timestamp": m.timestamp, "metric_id": m.id, "value": float(m.active_sessions or 0)})
+    anomaly_timeline.sort(key=lambda x: x["timestamp"], reverse=True)
+
+    # Bookmark candidates (highest impact snapshots)
+    bookmark_candidates = [
+        {
+            "metric_id": s["metric"].id,
+            "timestamp": s["metric"].timestamp.isoformat(),
+            "db_cpu": float(s["metric"].db_cpu or 0),
+            "host_cpu": float(s["metric"].host_cpu or 0),
+            "sessions": int(s["metric"].active_sessions or 0),
+            "score": s["score"],
+        }
+        for s in scored_spikes[:15]
+    ]
+    
+    context = {
+        'agent_name': agent_name,
+        'metrics': metrics[:20],
+        'stats': stats,
+        'chart_data': json.dumps(chart_data),
+        'issues': issues,
+        'peak_analysis': sorted(peak_analysis.items()),
+        'hours': hours,
+        'time_options': [1, 6, 24, 7*24],
+        'total_records': metrics.count(),
+        'latest_system': latest_system,
+        'latest_oracle_snapshot': latest_oracle_snapshot,
+        'top_wait_events': top_wait_events,
+        'top_sql': top_sql,
+        'io_chart_data': json.dumps(io_chart_data),
+        'ai_data': ai_data,
+        'ai_data_json': json.dumps(ai_data),
+        'ai_sql_focus': ai_sql_focus,
+        'ai_sql_summary': ai_sql_summary,
+        'ai_sql_fix_queue': fix_queue,
+        'db_cpu_zero_points': sum(1 for x in raw_cpu_series if float(x or 0) <= 0),
+        'chart_data_max_host_memory': stats.get('max_host_memory') if isinstance(stats, dict) else 0,
+        'snapshot_range_fallback': snapshot_range_fallback,
+        'section_status': section_status,
+        'health_improvements': health_improvements,
+        'section_overview': section_overview,
+        'section_severity_counts': counts,
+        'section_hints': section_hints,
+        'at_glance_risks': at_glance_risks,
+        'explain_spike': explain_spike,
+        'top_change_rows': change_rows,
+        'before_start_input': before_start_raw or "",
+        'before_end_input': before_end_raw or "",
+        'after_start_input': after_start_raw or "",
+        'after_end_input': after_end_raw or "",
+        'compare_error': compare_error,
+        'compare_result': compare_result,
+        'fix_at_input': fix_at_raw or "",
+        'fix_compare': fix_compare,
+        'lock_summary': lock_summary,
+        'blocking_details': blocking_details,
+        'plan_change_alerts': plan_change_alerts,
+        'heatmap_rows': heatmap_rows,
+        'process_correlation': process_correlation,
+        'capacity_headroom': capacity_headroom,
+        'runbook_actions': runbook_actions,
+        'sla_impact': sla_impact,
+        'data_quality': data_quality,
+        'anomaly_timeline': anomaly_timeline[:80],
+        'bookmark_candidates_json': json.dumps(bookmark_candidates),
+        'issue_cards': issue_cards[:6],
+        'issue_counts': issue_counts,
+        'primary_issue': primary_issue,
+        'hotspot_sections': hotspot_sections,
+        'apm_attention_score': apm_attention_score,
+        'apm_attention_state': apm_attention_state,
+    }
+    
+    return render(request, 'agent_detail.html', context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def agent_time_drilldown(request, agent_name):
+    at = request.GET.get('at')
+    metric_id = request.GET.get('metric_id')
+    metric = request.GET.get('metric', 'db_cpu')
+    minutes = int(request.GET.get('minutes', 10))
+
+    center_time = parse_point_time(at) or timezone.now()
+    half_window = max(minutes // 2, 1)
+    window_start = center_time - timedelta(minutes=half_window)
+    window_end = center_time + timedelta(minutes=half_window)
+
+    selected_metric = None
+    if metric_id:
+        try:
+            selected_metric = AgentMetric.objects.filter(agent_name=agent_name, id=int(metric_id)).first()
+        except (TypeError, ValueError):
+            selected_metric = None
+
+    if selected_metric is None:
+        selected_metric = AgentMetric.objects.filter(
+            agent_name=agent_name,
+            timestamp__range=[window_start, window_end]
+        ).order_by('timestamp').first()
+
+    if selected_metric is None:
+        selected_metric = AgentMetric.objects.filter(agent_name=agent_name).order_by('-timestamp').first()
+
+    # Point-accurate drilldown: bind SQL/wait rows to the selected metric snapshot only.
+    if selected_metric:
+        center_time = selected_metric.timestamp
+        window_start = center_time
+        window_end = center_time
+
+    metric_rows = AgentMetric.objects.filter(id=selected_metric.id) if selected_metric else AgentMetric.objects.none()
+
+    stats = metric_rows.aggregate(
+        db_cpu_avg=Avg('db_cpu'),
+        db_cpu_max=Max('db_cpu'),
+        host_cpu_avg=Avg('host_cpu'),
+        host_cpu_max=Max('host_cpu'),
+        sessions_avg=Avg('active_sessions'),
+        sessions_max=Max('active_sessions'),
+        reads_avg=Avg('logical_reads'),
+        reads_max=Max('logical_reads'),
+    )
+
+    sql_rows = SqlPerformanceMetric.objects.filter(snapshot=selected_metric) if selected_metric else SqlPerformanceMetric.objects.none()
+    if metric == 'db_cpu':
+        sql_rows = sql_rows.order_by('-cpu_time_delta', '-elapsed_time_delta')
+    elif metric == 'logical_reads':
+        sql_rows = sql_rows.order_by('-buffer_gets_delta', '-disk_reads_delta')
+    elif metric == 'active_sessions':
+        sql_rows = sql_rows.order_by('-elapsed_time_delta', '-cpu_time_delta')
+    else:
+        sql_rows = sql_rows.order_by('-elapsed_time_delta', '-cpu_time_delta')
+
+    sql_rows = list(sql_rows[:30])
+
+    wait_events = list(WaitSqlSample.objects.filter(snapshot=selected_metric).values('event').annotate(
+        total_sessions=Sum('session_count'),
+        unique_sql=Count('sql_id', distinct=True),
+    ).order_by('-total_sessions')[:20])
+
+    wait_classes = list(WaitSqlSample.objects.filter(snapshot=selected_metric).values('wait_class').annotate(
+        total_sessions=Sum('session_count'),
+        unique_sql=Count('sql_id', distinct=True),
+    ).order_by('-total_sessions')[:10])
+
+    total_sql_cpu = sum(int(getattr(s, 'cpu_time_delta', 0) or 0) for s in sql_rows)
+    total_sql_elapsed = sum(int(getattr(s, 'elapsed_time_delta', 0) or 0) for s in sql_rows)
+    total_sql_buffer = sum(int(getattr(s, 'buffer_gets_delta', 0) or 0) for s in sql_rows)
+    total_sql_disk = sum(int(getattr(s, 'disk_reads_delta', 0) or 0) for s in sql_rows)
+
+    sql_contributors = []
+    for s in sql_rows[:10]:
+        cpu_val = int(getattr(s, 'cpu_time_delta', 0) or 0)
+        elapsed_val = int(getattr(s, 'elapsed_time_delta', 0) or 0)
+        buffer_val = int(getattr(s, 'buffer_gets_delta', 0) or 0)
+        sql_contributors.append({
+            "sql_id": s.sql_id,
+            "schema": s.parsing_schema_name or "-",
+            "module": s.module or "-",
+            "cpu_delta": cpu_val,
+            "elapsed_delta": elapsed_val,
+            "buffer_delta": buffer_val,
+            "cpu_pct": (cpu_val / total_sql_cpu * 100.0) if total_sql_cpu else 0.0,
+            "elapsed_pct": (elapsed_val / total_sql_elapsed * 100.0) if total_sql_elapsed else 0.0,
+            "buffer_pct": (buffer_val / total_sql_buffer * 100.0) if total_sql_buffer else 0.0,
+        })
+
+    top_wait_event = wait_events[0] if wait_events else None
+    top_wait_class = wait_classes[0] if wait_classes else None
+    top_sql = sql_rows[0] if sql_rows else None
+
+    rca_findings = []
+    if metric == 'db_cpu':
+        if top_sql:
+            rca_findings.append(
+                f"Top SQL {top_sql.sql_id} contributes {(int(top_sql.cpu_time_delta or 0) / total_sql_cpu * 100.0) if total_sql_cpu else 0:.1f}% of SQL CPU delta in this snapshot."
+            )
+        if top_wait_class and str(top_wait_class.get('wait_class') or '').upper() not in ('CPU', 'ON CPU'):
+            rca_findings.append(
+                f"Dominant wait class is {top_wait_class.get('wait_class')} with {int(top_wait_class.get('total_sessions') or 0)} waiting sessions."
+            )
+    elif metric == 'host_cpu':
+        if top_sql and total_sql_cpu > 0:
+            rca_findings.append(
+                f"Database workload is active: top SQL {top_sql.sql_id} contributes {(int(top_sql.cpu_time_delta or 0) / total_sql_cpu * 100.0):.1f}% of SQL CPU delta."
+            )
+        if top_wait_event:
+            rca_findings.append(
+                f"Top wait event at this time is {top_wait_event.get('event')} ({int(top_wait_event.get('total_sessions') or 0)} sessions)."
+            )
+        rca_findings.append("If host CPU is high but SQL CPU share is low, check OS process list for non-DB consumers.")
+    elif metric == 'active_sessions':
+        if top_wait_event:
+            rca_findings.append(
+                f"Session pressure aligns with wait event {top_wait_event.get('event')} ({int(top_wait_event.get('total_sessions') or 0)} waiting sessions)."
+            )
+        if top_sql:
+            rca_findings.append(f"Start with SQL ID {top_sql.sql_id} and validate plan/runtime stats.")
+    elif metric == 'logical_reads':
+        if top_sql:
+            rca_findings.append(
+                f"Top SQL {top_sql.sql_id} drives {(int(top_sql.buffer_gets_delta or 0) / total_sql_buffer * 100.0) if total_sql_buffer else 0:.1f}% of buffer gets."
+            )
+        rca_findings.append("Focus index/selectivity and reduce unnecessary full scans for high-read SQL.")
+    else:
+        if top_wait_class:
+            rca_findings.append(
+                f"Dominant wait class is {top_wait_class.get('wait_class')} with {int(top_wait_class.get('total_sessions') or 0)} sessions."
+            )
+        if top_sql:
+            rca_findings.append(f"Top SQL candidate for investigation: {top_sql.sql_id}.")
+
+    wait_sql_links = []
+    if selected_metric:
+        for row in WaitSqlSample.objects.filter(snapshot=selected_metric).values('event', 'sql_id').annotate(
+            total_sessions=Sum('session_count')
+        ).order_by('-total_sessions')[:30]:
+            wait_sql_links.append({
+                "event": row.get("event"),
+                "sql_id": row.get("sql_id"),
+                "total_sessions": int(row.get("total_sessions") or 0),
+            })
+
+    used_fallback = False
+    fallback_time = None
+
+    values = []
+    for m in metric_rows:
+        if metric == 'db_cpu':
+            values.append(m.db_cpu)
+        elif metric == 'host_cpu':
+            values.append(m.host_cpu)
+        elif metric == 'active_sessions':
+            values.append(m.active_sessions)
+        elif metric == 'logical_reads':
+            values.append(m.logical_reads)
+        else:
+            values.append(m.host_memory)
+
+    chart_data = {
+        'labels': [local_label(m.timestamp, '%Y-%m-%d %H:%M:%S') for m in metric_rows],
+        'values': values,
+    }
+
+    context = {
+        'agent_name': agent_name,
+        'metric': metric,
+        'center_time': center_time,
+        'window_start': window_start,
+        'window_end': window_end,
+        'selected_metric': selected_metric,
+        'used_fallback': used_fallback,
+        'fallback_time': fallback_time,
+        'metric_rows': metric_rows,
+        'sql_rows': sql_rows,
+        'wait_events': wait_events,
+        'wait_classes': wait_classes,
+        'sql_contributors': sql_contributors,
+        'wait_sql_links': wait_sql_links,
+        'rca_findings': rca_findings,
+        'total_sql_cpu': total_sql_cpu,
+        'total_sql_elapsed': total_sql_elapsed,
+        'total_sql_buffer': total_sql_buffer,
+        'total_sql_disk': total_sql_disk,
+        'stats': stats,
+        'chart_data': json.dumps(chart_data),
+    }
+    return render(request, 'agent_time_drilldown.html', context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def issue_analysis(request):
+    """Issue drill-down analysis view"""
+    hours = int(request.GET.get('hours', 24))
+    issue_type = request.GET.get('type', None)
+    agent_name = request.GET.get('agent', None)
+    
+    start_time, end_time = get_time_range(hours)
+    
+    # Base query
+    metrics_qs = AgentMetric.objects.filter(timestamp__range=[start_time, end_time]).order_by('-timestamp')
+    
+    # Filter by agent if specified
+    if agent_name:
+        metrics_qs = metrics_qs.filter(agent_name=agent_name)
+    
+    # Get problematic metrics based on issue type
+    problematic = []
+    
+    if issue_type == 'high_cpu':
+        problematic = metrics_qs.filter(db_cpu__gt=80).order_by('-db_cpu')[:30]
+        title = 'High CPU Usage Analysis'
+    elif issue_type == 'high_sessions':
+        problematic = metrics_qs.filter(active_sessions__gt=150).order_by('-active_sessions')[:30]
+        title = 'High Session Count Analysis'
+    elif issue_type == 'high_memory':
+        problematic = metrics_qs.filter(host_memory__gt=75).order_by('-host_memory')[:30]
+        title = 'High Memory Usage Analysis'
+    elif issue_type == 'high_reads':
+        problematic = metrics_qs.filter(logical_reads__gt=100000000).order_by('-logical_reads')[:30]
+        title = 'High Logical Reads Analysis'
+    elif issue_type == 'elapsed':
+        elapsed_qs = SqlPerformanceMetric.objects.filter(timestamp__range=[start_time, end_time])
+        if agent_name:
+            elapsed_qs = elapsed_qs.filter(agent_name=agent_name)
+        problematic = AgentMetric.objects.filter(
+            timestamp__in=elapsed_qs.filter(elapsed_time_delta__gt=5000000).values('timestamp')
+        ).order_by('-timestamp')[:30]
+        title = 'High Elapsed Time Analysis'
+    else:
+        # Show all critical events
+        problematic = metrics_qs.filter(
+            Q(db_cpu__gt=80) | Q(active_sessions__gt=150) | Q(host_memory__gt=75)
+        ).order_by('-timestamp')[:30]
+        title = 'Critical Performance Events'
+    
+    # Get agents for filter
+    agents_qs = AgentMetric.objects.values('agent_name').distinct()
+    agents = [a['agent_name'] for a in agents_qs]
+
+    # Wait event summary for drill-down
+    wait_event_qs = WaitSqlSample.objects.filter(timestamp__range=[start_time, end_time])
+    if agent_name:
+        wait_event_qs = wait_event_qs.filter(agent_name=agent_name)
+    top_wait_events = wait_event_qs.values('event').annotate(
+        total_sessions=Sum('session_count'),
+        unique_sql=Count('sql_id', distinct=True),
+    ).order_by('-total_sessions')[:15]
+    
+    # Timeline chart
+    chart_data = {
+        'timestamps': [local_label(m.timestamp) for m in reversed(problematic[:20])],
+        'values': [
+            getattr(
+                m,
+                'db_cpu' if issue_type == 'high_cpu' else
+                'active_sessions' if issue_type == 'high_sessions' else
+                'logical_reads' if issue_type == 'high_reads' else
+                'host_memory'
+            )
+            for m in reversed(problematic[:20])
+        ]
+    }
+    
+    context = {
+        'title': title,
+        'issue_type': issue_type,
+        'problematic_metrics': problematic,
+        'chart_data': json.dumps(chart_data),
+        'top_wait_events': top_wait_events,
+        'agents': agents,
+        'selected_agent': agent_name,
+        'hours': hours,
+        'time_options': [1, 6, 24, 7*24],
+    }
+    
+    return render(request, 'issue_analysis.html', context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def root_cause_detail(request):
+    issue_type = request.GET.get('issue_type', 'high_cpu')
+    agent_name = request.GET.get('agent')
+    event_name = request.GET.get('event')
+    at = request.GET.get('at')
+
+    try:
+        center_time = datetime.fromisoformat(at) if at else None
+    except ValueError:
+        center_time = None
+
+    if center_time is None:
+        latest_wait = WaitSqlSample.objects.order_by('-timestamp').first()
+        latest_sql = SqlPerformanceMetric.objects.order_by('-timestamp').first()
+        center_time = (latest_wait.timestamp if latest_wait else None) or (latest_sql.timestamp if latest_sql else None) or datetime.now()
+
+    window_start = center_time - timedelta(minutes=5)
+    window_end = center_time + timedelta(minutes=5)
+
+    sql_qs = SqlPerformanceMetric.objects.filter(timestamp__range=[window_start, window_end])
+    wait_sql_qs = WaitSqlSample.objects.filter(timestamp__range=[window_start, window_end])
+
+    if agent_name:
+        sql_qs = sql_qs.filter(agent_name=agent_name)
+        wait_sql_qs = wait_sql_qs.filter(agent_name=agent_name)
+
+    if issue_type == 'high_cpu':
+        sql_qs = sql_qs.order_by('-cpu_time_delta', '-elapsed_time_delta')
+        title = 'CPU Spike Root Cause'
+        metric_label = 'CPU Delta (microseconds)'
+    elif issue_type == 'high_reads':
+        sql_qs = sql_qs.order_by('-buffer_gets_delta', '-disk_reads_delta')
+        title = 'Logical Reads Spike Root Cause'
+        metric_label = 'Buffer Gets Delta'
+    elif issue_type == 'wait_event':
+        sql_qs = sql_qs.order_by('-elapsed_time_delta', '-cpu_time_delta')
+        title = 'Wait Event Root Cause'
+        metric_label = 'Elapsed Time Delta (microseconds)'
+    elif issue_type == 'elapsed':
+        sql_qs = sql_qs.order_by('-elapsed_time_delta', '-cpu_time_delta')
+        title = 'Elapsed Time Spike Root Cause'
+        metric_label = 'Elapsed Time Delta (microseconds)'
+    else:
+        sql_qs = sql_qs.order_by('-elapsed_time_delta', '-cpu_time_delta')
+        title = 'Performance Spike Root Cause'
+        metric_label = 'Elapsed Time Delta (microseconds)'
+
+    wait_breakdown = wait_sql_qs.values('event').annotate(
+        total_sessions=Sum('session_count'),
+        unique_sql=Count('sql_id', distinct=True),
+    ).order_by('-total_sessions')[:20]
+
+    event_sql = []
+    if event_name:
+        event_sql = wait_sql_qs.filter(event=event_name).values('sql_id').annotate(
+            total_sessions=Sum('session_count')
+        ).order_by('-total_sessions')[:30]
+
+    top_sql = sql_qs[:30]
+    chart_data = {
+        'labels': [s.sql_id for s in top_sql[:10]],
+        'values': [
+            s.cpu_time_delta if issue_type == 'high_cpu'
+            else s.buffer_gets_delta if issue_type == 'high_reads'
+            else s.elapsed_time_delta
+            for s in top_sql[:10]
+        ],
+    }
+
+    context = {
+        'title': title,
+        'issue_type': issue_type,
+        'agent_name': agent_name,
+        'event_name': event_name,
+        'center_time': center_time,
+        'window_start': window_start,
+        'window_end': window_end,
+        'top_sql': top_sql,
+        'wait_breakdown': wait_breakdown,
+        'event_sql': event_sql,
+        'metric_label': metric_label,
+        'chart_data': json.dumps(chart_data),
+    }
+    return render(request, 'root_cause_detail.html', context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def sql_detail(request, sql_id):
+    agent_name = request.GET.get('agent')
+    hours = int(request.GET.get('hours', 24))
+    start_time, end_time = get_time_range(hours)
+
+    sql_qs = SqlPerformanceMetric.objects.filter(
+        sql_id=sql_id,
+        timestamp__range=[start_time, end_time]
+    ).order_by('-timestamp')
+    if agent_name:
+        sql_qs = sql_qs.filter(agent_name=agent_name)
+
+    latest = sql_qs.first()
+    sql_text = (latest.sql_text if latest else "") or ""
+    plan_hash_value = getattr(latest, "plan_hash_value", None)
+    module_name = getattr(latest, "module", "") or ""
+    schema_name = getattr(latest, "parsing_schema_name", "") or ""
+
+    stats = sql_qs.aggregate(
+        total_exec=Sum('executions_delta'),
+        total_elapsed=Sum('elapsed_time_delta'),
+        total_cpu=Sum('cpu_time_delta'),
+        total_buffer_gets=Sum('buffer_gets_delta'),
+        total_disk_reads=Sum('disk_reads_delta'),
+        max_elapsed=Max('elapsed_time_delta'),
+        max_cpu=Max('cpu_time_delta'),
+    )
+
+    total_exec = int(stats.get('total_exec') or 0)
+    total_elapsed = float(stats.get('total_elapsed') or 0)
+    total_cpu = float(stats.get('total_cpu') or 0)
+    total_buffer = float(stats.get('total_buffer_gets') or 0)
+    total_disk = float(stats.get('total_disk_reads') or 0)
+
+    per_exec = {
+        "elapsed_per_exec": (total_elapsed / total_exec) if total_exec else 0.0,
+        "cpu_per_exec": (total_cpu / total_exec) if total_exec else 0.0,
+        "buffer_per_exec": (total_buffer / total_exec) if total_exec else 0.0,
+        "disk_per_exec": (total_disk / total_exec) if total_exec else 0.0,
+    }
+
+    # Wait profile for this SQL in selected range
+    wait_qs = WaitSqlSample.objects.filter(
+        sql_id=sql_id,
+        timestamp__range=[start_time, end_time]
+    )
+    if agent_name:
+        wait_qs = wait_qs.filter(agent_name=agent_name)
+    wait_profile = list(
+        wait_qs.values('event', 'wait_class').annotate(
+            total_sessions=Sum('session_count'),
+            samples=Count('id')
+        ).order_by('-total_sessions')[:20]
+    )
+    total_wait_sessions = sum(int(w.get("total_sessions") or 0) for w in wait_profile)
+    for w in wait_profile:
+        w["share_pct"] = (float(w.get("total_sessions") or 0) / total_wait_sessions * 100.0) if total_wait_sessions else 0.0
+
+    # Plan timeline and change tracking
+    plan_timeline = list(
+        sql_qs.exclude(plan_hash_value__isnull=True).exclude(plan_hash_value=0)
+        .values('plan_hash_value')
+        .annotate(
+            first_seen=Min('timestamp'),
+            last_seen=Max('timestamp'),
+            samples=Count('id'),
+            total_elapsed=Sum('elapsed_time_delta'),
+            total_cpu=Sum('cpu_time_delta'),
+            total_exec=Sum('executions_delta'),
+        )
+        .order_by('-last_seen')
+    )
+    for p in plan_timeline:
+        p_exec = float(p.get("total_exec") or 0)
+        p["elapsed_per_exec"] = (float(p.get("total_elapsed") or 0) / p_exec) if p_exec else 0.0
+        p["cpu_per_exec"] = (float(p.get("total_cpu") or 0) / p_exec) if p_exec else 0.0
+    plan_change_count = len(plan_timeline)
+
+    # Regression detector using first-half vs second-half elapsed/cpu per exec
+    trend_rows_desc = list(sql_qs[:200])
+    trend_rows = list(reversed(trend_rows_desc))
+    regression = {
+        "status": "Stable",
+        "severity": "Info",
+        "details": "No strong regression signal in selected range.",
+        "elapsed_ratio": 1.0,
+        "cpu_ratio": 1.0,
+    }
+    if len(trend_rows) >= 6:
+        mid = len(trend_rows) // 2
+        early = trend_rows[:mid]
+        late = trend_rows[mid:]
+
+        def avg_per_exec(rows, field):
+            total_f = sum(float(getattr(r, field, 0) or 0) for r in rows)
+            total_e = sum(float(getattr(r, "executions_delta", 0) or 0) for r in rows)
+            return (total_f / total_e) if total_e else 0.0
+
+        early_elapsed = avg_per_exec(early, "elapsed_time_delta")
+        late_elapsed = avg_per_exec(late, "elapsed_time_delta")
+        early_cpu = avg_per_exec(early, "cpu_time_delta")
+        late_cpu = avg_per_exec(late, "cpu_time_delta")
+
+        elapsed_ratio = (late_elapsed / early_elapsed) if early_elapsed > 0 else 1.0
+        cpu_ratio = (late_cpu / early_cpu) if early_cpu > 0 else 1.0
+        regression["elapsed_ratio"] = elapsed_ratio
+        regression["cpu_ratio"] = cpu_ratio
+
+        if elapsed_ratio >= 1.8 or cpu_ratio >= 1.8:
+            regression["status"] = "Regressed"
+            regression["severity"] = "Critical"
+            regression["details"] = "Per-execution elapsed/CPU increased significantly in the second half of the selected range."
+        elif elapsed_ratio >= 1.35 or cpu_ratio >= 1.35:
+            regression["status"] = "Degrading"
+            regression["severity"] = "Warning"
+            regression["details"] = "Per-execution cost is trending up; validate plan stability and wait profile."
+
+    # Before/after compare windows for this SQL
+    before_start_raw = request.GET.get("before_start", "")
+    before_end_raw = request.GET.get("before_end", "")
+    after_start_raw = request.GET.get("after_start", "")
+    after_end_raw = request.GET.get("after_end", "")
+    compare_error = ""
+    compare_sql = None
+
+    base_sql_qs = SqlPerformanceMetric.objects.filter(sql_id=sql_id)
+    if agent_name:
+        base_sql_qs = base_sql_qs.filter(agent_name=agent_name)
+
+    bs = parse_point_time(before_start_raw)
+    be = parse_point_time(before_end_raw)
+    afs = parse_point_time(after_start_raw)
+    afe = parse_point_time(after_end_raw)
+
+    def agg_window(qs, s, e):
+        out = qs.filter(timestamp__range=[s, e]).aggregate(
+            total_exec=Sum('executions_delta'),
+            total_elapsed=Sum('elapsed_time_delta'),
+            total_cpu=Sum('cpu_time_delta'),
+            total_buffer=Sum('buffer_gets_delta'),
+            total_disk=Sum('disk_reads_delta'),
+            samples=Count('id'),
+        )
+        execs = float(out.get("total_exec") or 0)
+        out["elapsed_per_exec"] = (float(out.get("total_elapsed") or 0) / execs) if execs else 0.0
+        out["cpu_per_exec"] = (float(out.get("total_cpu") or 0) / execs) if execs else 0.0
+        return out
+
+    if bs and be and afs and afe:
+        if be <= bs or afe <= afs:
+            compare_error = "Invalid compare windows: end time must be greater than start time."
+        else:
+            b = agg_window(base_sql_qs, bs, be)
+            a = agg_window(base_sql_qs, afs, afe)
+            compare_sql = {
+                "before": b,
+                "after": a,
+                "delta_elapsed_per_exec": float(a.get("elapsed_per_exec") or 0) - float(b.get("elapsed_per_exec") or 0),
+                "delta_cpu_per_exec": float(a.get("cpu_per_exec") or 0) - float(b.get("cpu_per_exec") or 0),
+            }
+
+    # Fix impact estimate: SQL CPU share in selected range
+    fix_impact = None
+    if agent_name:
+        total_agent_cpu = SqlPerformanceMetric.objects.filter(
+            agent_name=agent_name,
+            timestamp__range=[start_time, end_time]
+        ).aggregate(total=Sum('cpu_time_delta')).get("total") or 0
+        sql_cpu = total_cpu
+        cpu_share = (sql_cpu / float(total_agent_cpu) * 100.0) if total_agent_cpu else 0.0
+        fix_impact = {
+            "sql_cpu_share_pct": cpu_share,
+            "est_gain_10pct_tune": cpu_share * 0.10,
+            "est_gain_30pct_tune": cpu_share * 0.30,
+            "est_gain_50pct_tune": cpu_share * 0.50,
+        }
+
+    # Extra actionable insights
+    risk_flags = []
+    if per_exec["elapsed_per_exec"] > 0 and per_exec["cpu_per_exec"] > 0:
+        ratio = per_exec["elapsed_per_exec"] / per_exec["cpu_per_exec"] if per_exec["cpu_per_exec"] else 0
+        if ratio > 2.0:
+            risk_flags.append("Elapsed much higher than CPU per exec: likely wait/latency bound.")
+    if per_exec["buffer_per_exec"] > 100000:
+        risk_flags.append("High buffer gets per exec: check index/selectivity and full scan behavior.")
+    if per_exec["disk_per_exec"] > 10000:
+        risk_flags.append("High disk reads per exec: review I/O path and access plan.")
+    if plan_change_count > 1:
+        risk_flags.append(f"Plan instability detected: {plan_change_count} plan hash values in selected range.")
+    if not risk_flags:
+        risk_flags.append("No immediate anti-pattern detected; continue monitoring with trend comparisons.")
+
+    tuning_actions = []
+    if wait_profile:
+        top_wait = str(wait_profile[0].get("event") or "")
+        tuning_actions.append(f"Investigate top wait event `{top_wait}` and correlate with blocking/storage/network indicators.")
+    tuning_actions.append("Review SQL execution plan and compare against known good plan hash values.")
+    tuning_actions.append("Validate stats freshness and skewed predicates for this SQL.")
+    tuning_actions.append("Run before/after comparison around release or parameter changes.")
+
+    # Peer SQL in same module (additional suggestion)
+    peer_sql = []
+    if module_name:
+        peer_sql = list(
+            SqlPerformanceMetric.objects.filter(
+                module=module_name,
+                timestamp__range=[start_time, end_time]
+            )
+            .exclude(sql_id=sql_id)
+            .values('sql_id')
+            .annotate(total_cpu=Sum('cpu_time_delta'), total_elapsed=Sum('elapsed_time_delta'), samples=Count('id'))
+            .order_by('-total_cpu')[:10]
+        )
+
+    trend = trend_rows_desc[:50]
+    chart_data = {
+        'timestamps': [local_label(m.timestamp) for m in reversed(trend)],
+        'timestamps_iso': [m.timestamp.isoformat() for m in reversed(trend)],
+        'snapshot_ids': [getattr(m, 'snapshot_id', None) for m in reversed(trend)],
+        'elapsed': [m.elapsed_time_delta for m in reversed(trend)],
+        'cpu': [m.cpu_time_delta for m in reversed(trend)],
+        'buffer_gets': [m.buffer_gets_delta for m in reversed(trend)],
+        'execs': [m.executions_delta for m in reversed(trend)],
+    }
+
+    context = {
+        'sql_id': sql_id,
+        'agent_name': agent_name,
+        'hours': hours,
+        'time_options': [1, 6, 24, 7*24],
+        'plan_hash_value': plan_hash_value,
+        'module_name': module_name,
+        'schema_name': schema_name,
+        'sql_text': sql_text,
+        'stats': stats,
+        'per_exec': per_exec,
+        'wait_profile': wait_profile,
+        'total_wait_sessions': total_wait_sessions,
+        'plan_timeline': plan_timeline,
+        'plan_change_count': plan_change_count,
+        'regression': regression,
+        'before_start_input': before_start_raw or "",
+        'before_end_input': before_end_raw or "",
+        'after_start_input': after_start_raw or "",
+        'after_end_input': after_end_raw or "",
+        'compare_error': compare_error,
+        'compare_sql': compare_sql,
+        'fix_impact': fix_impact,
+        'risk_flags': risk_flags,
+        'tuning_actions': tuning_actions,
+        'peer_sql': peer_sql,
+        'rows': sql_qs[:100],
+        'chart_data': json.dumps(chart_data),
+    }
+    return render(request, 'sql_detail.html', context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def generate_rca_report(request, agent_name):
+    tz = timezone.get_current_timezone()
+    default_end = timezone.now()
+    default_start = default_end - timedelta(hours=6)
+
+    start_raw = (request.GET.get("start") or "").strip()
+    end_raw = (request.GET.get("end") or "").strip()
+    hours = int(request.GET.get("hours", 6))
+    error = ""
+
+    def parse_user_dt(value):
+        if not value:
+            return None
+        parsed = parse_datetime(value)
+        if parsed is None:
+            try:
+                parsed = datetime.fromisoformat(value)
+            except ValueError:
+                return None
+        if timezone.is_naive(parsed):
+            return timezone.make_aware(parsed, tz)
+        return parsed.astimezone(tz)
+
+    start_time = parse_user_dt(start_raw)
+    end_time = parse_user_dt(end_raw)
+
+    if not start_time or not end_time:
+        end_time = default_end
+        start_time = end_time - timedelta(hours=max(1, hours))
+
+    if end_time <= start_time:
+        error = "End time must be greater than start time."
+        end_time = default_end
+        start_time = default_start
+
+    max_window_days = 31
+    if (end_time - start_time).total_seconds() > max_window_days * 86400:
+        error = f"Selected time range is too large. Maximum allowed range is {max_window_days} days."
+        end_time = default_end
+        start_time = default_start
+
+    metrics_qs = AgentMetric.objects.filter(
+        agent_name=agent_name,
+        timestamp__range=[start_time, end_time]
+    ).order_by('-timestamp')
+    metrics_timeline = list(
+        AgentMetric.objects.filter(
+            agent_name=agent_name,
+            timestamp__range=[start_time, end_time]
+        ).order_by('timestamp')[:5000]
+    )
+
+    sql_qs = SqlPerformanceMetric.objects.filter(
+        agent_name=agent_name,
+        timestamp__range=[start_time, end_time]
+    )
+
+    wait_qs = WaitSqlSample.objects.filter(
+        agent_name=agent_name,
+        timestamp__range=[start_time, end_time]
+    )
+
+    incidents_qs = Incident.objects.filter(
+        agent__agent_name=agent_name,
+        start_time__range=[start_time, end_time]
+    )
+
+    summary = metrics_qs.aggregate(
+        samples=Count('id'),
+        avg_db_cpu=Avg('db_cpu'),
+        max_db_cpu=Max('db_cpu'),
+        avg_host_cpu=Avg('host_cpu'),
+        max_host_cpu=Max('host_cpu'),
+        avg_memory=Avg('host_memory'),
+        max_memory=Max('host_memory'),
+        avg_sessions=Avg('active_sessions'),
+        max_sessions=Max('active_sessions'),
+    )
+
+    peak_db_cpu = metrics_qs.order_by('-db_cpu').first()
+    peak_host_cpu = metrics_qs.order_by('-host_cpu').first()
+    peak_sessions = metrics_qs.order_by('-active_sessions').first()
+
+    interval_seconds = 0.0
+    if len(metrics_timeline) > 1:
+        diffs = []
+        for i in range(1, len(metrics_timeline)):
+            d = (metrics_timeline[i].timestamp - metrics_timeline[i - 1].timestamp).total_seconds()
+            if d > 0:
+                diffs.append(d)
+        if diffs:
+            interval_seconds = sum(diffs) / len(diffs)
+
+    chart_data = {
+        "labels": [local_label(m.timestamp) for m in metrics_timeline],
+        "timestamps_iso": [m.timestamp.isoformat() for m in metrics_timeline],
+        "metric_ids": [m.id for m in metrics_timeline],
+        "db_cpu": [float(m.db_cpu or 0) for m in metrics_timeline],
+        "host_cpu": [float(m.host_cpu or 0) for m in metrics_timeline],
+        "host_memory": [float(m.host_memory or 0) for m in metrics_timeline],
+        "sessions": [int(m.active_sessions or 0) for m in metrics_timeline],
+        "reads_m": [float(m.logical_reads or 0) / 1000000.0 for m in metrics_timeline],
+    }
+    db_vals = [float(m.db_cpu or 0) for m in metrics_timeline]
+    host_vals = [float(m.host_cpu or 0) for m in metrics_timeline]
+    mem_vals = [float(m.host_memory or 0) for m in metrics_timeline]
+    sess_vals = [float(m.active_sessions or 0) for m in metrics_timeline]
+
+    def percentile(vals, p):
+        if not vals:
+            return 0.0
+        arr = sorted(vals)
+        if len(arr) == 1:
+            return float(arr[0])
+        idx = (len(arr) - 1) * (p / 100.0)
+        lo = int(idx)
+        hi = min(lo + 1, len(arr) - 1)
+        frac = idx - lo
+        return float(arr[lo] + (arr[hi] - arr[lo]) * frac)
+
+    distribution = {
+        "db_cpu_p50": percentile(db_vals, 50),
+        "db_cpu_p95": percentile(db_vals, 95),
+        "host_cpu_p50": percentile(host_vals, 50),
+        "host_cpu_p95": percentile(host_vals, 95),
+        "memory_p50": percentile(mem_vals, 50),
+        "memory_p95": percentile(mem_vals, 95),
+        "sessions_p50": percentile(sess_vals, 50),
+        "sessions_p95": percentile(sess_vals, 95),
+    }
+
+    top_sql_cpu = list(sql_qs.values('sql_id', 'parsing_schema_name', 'module').annotate(
+        total_cpu=Sum('cpu_time_delta'),
+        total_elapsed=Sum('elapsed_time_delta'),
+        total_buffer_gets=Sum('buffer_gets_delta'),
+        total_disk_reads=Sum('disk_reads_delta'),
+        samples=Count('id')
+    ).order_by('-total_cpu')[:15])
+
+    total_sql_cpu = sum(int(x.get('total_cpu') or 0) for x in top_sql_cpu)
+    for row in top_sql_cpu:
+        cpu_val = int(row.get('total_cpu') or 0)
+        row['cpu_pct'] = (cpu_val / total_sql_cpu * 100.0) if total_sql_cpu else 0.0
+
+    top_wait_events = list(wait_qs.values('event', 'wait_class').annotate(
+        total_sessions=Sum('session_count'),
+        unique_sql=Count('sql_id', distinct=True)
+    ).order_by('-total_sessions')[:15])
+
+    event_sql_map = []
+    for ev in top_wait_events[:6]:
+        ev_name = ev.get('event')
+        sql_map = list(wait_qs.filter(event=ev_name).values('sql_id').annotate(
+            total_sessions=Sum('session_count')
+        ).order_by('-total_sessions')[:5])
+        event_sql_map.append({
+            "event": ev_name,
+            "wait_class": ev.get('wait_class') or "-",
+            "total_sessions": int(ev.get('total_sessions') or 0),
+            "sql_ids": sql_map,
+        })
+
+    top_modules = list(sql_qs.values('module').annotate(
+        total_cpu=Sum('cpu_time_delta'),
+        total_elapsed=Sum('elapsed_time_delta'),
+        samples=Count('id')
+    ).order_by('-total_cpu')[:10])
+    for m in top_modules:
+        m['module'] = m.get('module') or "(unknown)"
+
+    top_schemas = list(sql_qs.values('parsing_schema_name').annotate(
+        total_cpu=Sum('cpu_time_delta'),
+        total_elapsed=Sum('elapsed_time_delta'),
+        samples=Count('id')
+    ).order_by('-total_cpu')[:10])
+    for s in top_schemas:
+        s['parsing_schema_name'] = s.get('parsing_schema_name') or "(unknown)"
+
+    incident_summary = {
+        "critical": incidents_qs.filter(severity="Critical").count(),
+        "warning": incidents_qs.filter(severity="Warning").count(),
+        "info": incidents_qs.filter(severity="Info").count(),
+        "total": incidents_qs.count(),
+    }
+    incident_rows = list(incidents_qs.order_by('-start_time')[:30])
+    for inc in incident_rows:
+        end_at = inc.end_time or end_time
+        if end_at < inc.start_time:
+            end_at = inc.start_time
+        inc.duration_seconds = int((end_at - inc.start_time).total_seconds())
+
+    def spike_score(m):
+        return (
+            max(float(m.db_cpu or 0) - 70.0, 0.0) * 2.0 +
+            max(float(m.host_cpu or 0) - 70.0, 0.0) * 1.7 +
+            max(float(m.host_memory or 0) - 70.0, 0.0) * 1.0 +
+            max(float(m.active_sessions or 0) - 100.0, 0.0) * 0.25
+        )
+
+    spike_candidates = []
+    for m in metrics_timeline:
+        sc = spike_score(m)
+        if sc <= 0:
+            continue
+        spike_candidates.append((sc, m))
+    spike_candidates.sort(key=lambda x: x[0], reverse=True)
+
+    spike_events = []
+    for score, m in spike_candidates[:12]:
+        top_sql = SqlPerformanceMetric.objects.filter(snapshot=m).order_by('-cpu_time_delta', '-elapsed_time_delta').first()
+        top_wait = WaitSqlSample.objects.filter(snapshot=m).values('event').annotate(
+            total_sessions=Sum('session_count')
+        ).order_by('-total_sessions').first()
+
+        cause_parts = []
+        if float(m.db_cpu or 0) > 90:
+            cause_parts.append("DB CPU saturation")
+        elif float(m.db_cpu or 0) > 70:
+            cause_parts.append("DB CPU pressure")
+        if float(m.host_cpu or 0) > 90:
+            cause_parts.append("Host CPU saturation")
+        elif float(m.host_cpu or 0) > 70:
+            cause_parts.append("Host CPU pressure")
+        if int(m.active_sessions or 0) > 200:
+            cause_parts.append("Session storm")
+        elif int(m.active_sessions or 0) > 100:
+            cause_parts.append("High concurrency")
+        if float(m.host_memory or 0) > 85:
+            cause_parts.append("Memory pressure")
+        if not cause_parts:
+            cause_parts.append("Multi-factor transient spike")
+
+        spike_events.append({
+            "metric_id": m.id,
+            "timestamp": m.timestamp,
+            "score": round(score, 2),
+            "db_cpu": float(m.db_cpu or 0),
+            "host_cpu": float(m.host_cpu or 0),
+            "host_memory": float(m.host_memory or 0),
+            "active_sessions": int(m.active_sessions or 0),
+            "logical_reads": int(m.logical_reads or 0),
+            "top_sql_id": getattr(top_sql, "sql_id", ""),
+            "top_sql_cpu_delta": int(getattr(top_sql, "cpu_time_delta", 0) or 0),
+            "top_wait_event": (top_wait or {}).get("event", ""),
+            "top_wait_sessions": int((top_wait or {}).get("total_sessions") or 0),
+            "cause_hint": ", ".join(cause_parts),
+        })
+
+    cause_summary = {
+        "db_cpu_pressure": 0,
+        "host_cpu_pressure": 0,
+        "session_pressure": 0,
+        "memory_pressure": 0,
+    }
+    for s in spike_events:
+        hint = str(s.get("cause_hint") or "").lower()
+        if "db cpu" in hint:
+            cause_summary["db_cpu_pressure"] += 1
+        if "host cpu" in hint:
+            cause_summary["host_cpu_pressure"] += 1
+        if "session" in hint or "concurrency" in hint:
+            cause_summary["session_pressure"] += 1
+        if "memory" in hint:
+            cause_summary["memory_pressure"] += 1
+
+    hourly_map = defaultdict(lambda: {
+        "db_cpu": [],
+        "host_cpu": [],
+        "memory": [],
+        "sessions": [],
+    })
+    for m in metrics_timeline:
+        k = m.timestamp.replace(minute=0, second=0, microsecond=0)
+        hourly_map[k]["db_cpu"].append(float(m.db_cpu or 0))
+        hourly_map[k]["host_cpu"].append(float(m.host_cpu or 0))
+        hourly_map[k]["memory"].append(float(m.host_memory or 0))
+        hourly_map[k]["sessions"].append(int(m.active_sessions or 0))
+    hourly_rows = []
+    for hour_key in sorted(hourly_map.keys()):
+        row = hourly_map[hour_key]
+        hourly_rows.append({
+            "hour": hour_key,
+            "samples": len(row["db_cpu"]),
+            "avg_db_cpu": (sum(row["db_cpu"]) / len(row["db_cpu"])) if row["db_cpu"] else 0,
+            "max_db_cpu": max(row["db_cpu"]) if row["db_cpu"] else 0,
+            "avg_host_cpu": (sum(row["host_cpu"]) / len(row["host_cpu"])) if row["host_cpu"] else 0,
+            "max_host_cpu": max(row["host_cpu"]) if row["host_cpu"] else 0,
+            "avg_memory": (sum(row["memory"]) / len(row["memory"])) if row["memory"] else 0,
+            "max_memory": max(row["memory"]) if row["memory"] else 0,
+            "avg_sessions": (sum(row["sessions"]) / len(row["sessions"])) if row["sessions"] else 0,
+            "max_sessions": max(row["sessions"]) if row["sessions"] else 0,
+        })
+
+    def peak_correlation(metric_obj, metric_label):
+        if not metric_obj:
+            return None
+        top_sql = SqlPerformanceMetric.objects.filter(snapshot=metric_obj).order_by('-cpu_time_delta', '-elapsed_time_delta').first()
+        top_wait = WaitSqlSample.objects.filter(snapshot=metric_obj).values('event').annotate(
+            total_sessions=Sum('session_count')
+        ).order_by('-total_sessions').first()
+        near_incidents = incidents_qs.filter(
+            start_time__range=[metric_obj.timestamp - timedelta(minutes=5), metric_obj.timestamp + timedelta(minutes=5)]
+        ).count()
+        return {
+            "label": metric_label,
+            "timestamp": metric_obj.timestamp,
+            "metric_id": metric_obj.id,
+            "top_sql_id": getattr(top_sql, "sql_id", ""),
+            "top_sql_cpu_delta": int(getattr(top_sql, "cpu_time_delta", 0) or 0),
+            "top_wait_event": (top_wait or {}).get("event", ""),
+            "top_wait_sessions": int((top_wait or {}).get("total_sessions") or 0),
+            "near_incidents": near_incidents,
+        }
+
+    peak_correlations = [
+        x for x in [
+            peak_correlation(peak_db_cpu, "DB CPU Peak"),
+            peak_correlation(peak_host_cpu, "Host CPU Peak"),
+            peak_correlation(peak_sessions, "Sessions Peak"),
+        ] if x is not None
+    ]
+
+    threshold_counts = {
+        "db_cpu_critical": metrics_qs.filter(db_cpu__gt=90).count(),
+        "db_cpu_warning": metrics_qs.filter(db_cpu__gt=70).count(),
+        "host_cpu_critical": metrics_qs.filter(host_cpu__gt=90).count(),
+        "host_cpu_warning": metrics_qs.filter(host_cpu__gt=70).count(),
+        "mem_critical": metrics_qs.filter(host_memory__gt=85).count(),
+        "mem_warning": metrics_qs.filter(host_memory__gt=70).count(),
+        "sessions_critical": metrics_qs.filter(active_sessions__gt=200).count(),
+        "sessions_warning": metrics_qs.filter(active_sessions__gt=100).count(),
+    }
+
+    findings = []
+    recommendations = []
+
+    if summary.get('max_db_cpu') and summary['max_db_cpu'] > 90:
+        findings.append(f"DB CPU peaked at {summary['max_db_cpu']:.1f}% in the selected period.")
+    if summary.get('max_host_cpu') and summary['max_host_cpu'] > 90:
+        findings.append(f"Host CPU peaked at {summary['max_host_cpu']:.1f}% in the selected period.")
+    if summary.get('max_sessions') and summary['max_sessions'] > 200:
+        findings.append(f"Active sessions peaked at {int(summary['max_sessions'])}, indicating concurrency pressure.")
+
+    if top_sql_cpu:
+        top = top_sql_cpu[0]
+        findings.append(
+            f"Top SQL {top.get('sql_id')} contributed {top.get('cpu_pct', 0):.1f}% of SQL CPU delta."
+        )
+
+    if top_wait_events:
+        top_wait = top_wait_events[0]
+        findings.append(
+            f"Dominant wait event: {top_wait.get('event')} ({int(top_wait.get('total_sessions') or 0)} sessions)."
+        )
+    if peak_db_cpu:
+        findings.append(f"Peak DB CPU occurred at {local_label(peak_db_cpu.timestamp, '%Y-%m-%d %H:%M:%S')}.")
+    if peak_host_cpu:
+        findings.append(f"Peak Host CPU occurred at {local_label(peak_host_cpu.timestamp, '%Y-%m-%d %H:%M:%S')}.")
+    if peak_sessions:
+        findings.append(f"Peak session count occurred at {local_label(peak_sessions.timestamp, '%Y-%m-%d %H:%M:%S')}.")
+
+    if not findings:
+        findings.append("No strong anomaly signal detected in the selected period. Use a peak window for stronger RCA.")
+    else:
+        if spike_events:
+            findings.append(
+                f"Detected {len(spike_events)} notable spike snapshot(s); top spike at {local_label(spike_events[0]['timestamp'], '%Y-%m-%d %H:%M:%S')} with score {spike_events[0]['score']}."
+            )
+
+    if top_sql_cpu:
+        recommendations.append("Start tuning with top 3 SQL IDs by CPU contribution and validate execution plans.")
+    if top_wait_events:
+        recommendations.append("Correlate dominant wait events with blocking sessions and application modules.")
+    if threshold_counts["host_cpu_critical"] > 0:
+        recommendations.append("Review host-level process consumers and compute headroom during peak windows.")
+    if threshold_counts["sessions_critical"] > 0:
+        recommendations.append("Apply connection throttling and stagger high-concurrency jobs.")
+    if incident_summary["critical"] > 0:
+        recommendations.append("Address critical incidents first and validate fix impact in subsequent snapshots.")
+
+    if not recommendations:
+        recommendations.append("Keep baseline monitoring and generate weekly RCA reports for trend tracking.")
+
+    if incident_summary["critical"] > 0 or threshold_counts["db_cpu_critical"] > 0:
+        severity = "Critical"
+    elif incident_summary["warning"] > 0 or threshold_counts["db_cpu_warning"] > 0:
+        severity = "Warning"
+    else:
+        severity = "Info"
+
+    report_obj = None
+    agent_obj = Agent.objects.filter(agent_name=agent_name).first()
+    if agent_obj:
+        summary_text = (
+            f"RCA window {local_label(start_time, '%Y-%m-%d %H:%M:%S')} to {local_label(end_time, '%Y-%m-%d %H:%M:%S')} | "
+            f"Severity: {severity} | "
+            f"Max DB CPU: {float(summary.get('max_db_cpu') or 0):.1f}% | "
+            f"Max Host CPU: {float(summary.get('max_host_cpu') or 0):.1f}% | "
+            f"Max Sessions: {int(summary.get('max_sessions') or 0)}"
+        )
+        facts_payload = {
+            "summary": summary,
+            "distribution": distribution,
+            "cause_summary": cause_summary,
+            "threshold_counts": threshold_counts,
+            "incident_summary": incident_summary,
+            "peak_correlations": peak_correlations,
+            "hourly_rows": hourly_rows,
+            "spike_events": spike_events[:20],
+        }
+        report_obj, _ = RCAReport.objects.update_or_create(
+            agent=agent_obj,
+            window_start=start_time,
+            window_end=end_time,
+            defaults={
+                "overall_severity": severity,
+                "summary_text": summary_text,
+                "findings": make_json_safe(findings),
+                "recommendations": make_json_safe(recommendations),
+                "facts": make_json_safe(facts_payload),
+                "chart_payload": make_json_safe(chart_data),
+                "top_sql_ids": [x.get("sql_id") for x in top_sql_cpu if x.get("sql_id")],
+                "top_wait_events": [x.get("event") for x in top_wait_events if x.get("event")],
+            },
+        )
+
+    context = {
+        "agent_name": agent_name,
+        "start_time": start_time,
+        "end_time": end_time,
+        "start_input": start_time.astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
+        "end_input": end_time.astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
+        "hours": hours,
+        "error": error,
+        "summary": summary,
+        "peak_db_cpu": peak_db_cpu,
+        "peak_host_cpu": peak_host_cpu,
+        "peak_sessions": peak_sessions,
+        "first_sample_time": metrics_timeline[0].timestamp if metrics_timeline else None,
+        "last_sample_time": metrics_timeline[-1].timestamp if metrics_timeline else None,
+        "avg_sample_interval_seconds": interval_seconds,
+        "window_duration_seconds": int((end_time - start_time).total_seconds()),
+        "window_duration_hms": format_seconds(int((end_time - start_time).total_seconds())),
+        "chart_data": json.dumps(chart_data),
+        "spike_events": spike_events,
+        "cause_summary": cause_summary,
+        "distribution": distribution,
+        "hourly_rows": hourly_rows,
+        "top_modules": top_modules,
+        "top_schemas": top_schemas,
+        "peak_correlations": peak_correlations,
+        "top_sql_cpu": top_sql_cpu,
+        "top_wait_events": top_wait_events,
+        "event_sql_map": event_sql_map,
+        "incident_summary": incident_summary,
+        "incident_rows": incident_rows,
+        "threshold_counts": threshold_counts,
+        "findings": findings,
+        "recommendations": recommendations,
+        "overall_severity": severity,
+        "generated_at": timezone.now(),
+        "saved_report_id": getattr(report_obj, "id", None),
+    }
+    return render(request, "rca_report.html", context)
+
+
+@login_required(login_url='login')
+def logout_view(request):
+    logout(request)
+    return redirect('login')
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def notifications_view(request):
+    rows = WebNotification.objects.select_related("agent").all()[:200]
+    context = {"rows": rows}
+    return render(request, "notifications.html", context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def export_agent_csv(request, agent_name):
+    hours = int(request.GET.get("hours", 24))
+    start_time, end_time = get_time_range(hours)
+    rows = AgentMetric.objects.filter(agent_name=agent_name, timestamp__range=[start_time, end_time]).order_by("-timestamp")[:5000]
+
+    response = HttpResponse(content_type="text/csv")
+    response["Content-Disposition"] = f'attachment; filename="{agent_name}_metrics.csv"'
+    writer = csv.writer(response)
+    writer.writerow(["timestamp", "db_cpu", "host_cpu", "host_memory", "active_sessions", "logical_reads"])
+    for r in rows:
+        writer.writerow([r.timestamp.isoformat(), r.db_cpu, r.host_cpu, r.host_memory, r.active_sessions, r.logical_reads])
+    return response
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def export_agent_pdf(request, agent_name):
+    latest = OracleDbSnapshot.objects.filter(agent_name=agent_name).order_by("-timestamp").first()
+    buffer = BytesIO()
+    p = canvas.Canvas(buffer, pagesize=letter)
+    y = 760
+    p.setFont("Helvetica-Bold", 14)
+    p.drawString(40, y, f"ActMon Agent Report: {agent_name}")
+    y -= 24
+    p.setFont("Helvetica", 10)
+    if latest:
+        overview = latest.db_overview or {}
+        resource = latest.resource_utilization or {}
+        session = latest.session_activity or {}
+        lines = [
+            f"Snapshot Time: {latest.timestamp.isoformat()}",
+            f"Database: {overview.get('database_name', '-')}, Instance: {overview.get('instance_name', '-')}",
+            f"Role/Open Mode: {overview.get('database_role', '-')}/{overview.get('open_mode', '-')}",
+            f"Host CPU %: {resource.get('host_cpu_usage_pct', 0)}",
+            f"DB CPU/sec: {resource.get('db_cpu_per_sec', 0)}",
+            f"Active Sessions: {session.get('active_sessions', 0)}",
+            f"Health Score: {latest.health_score}",
+        ]
+    else:
+        lines = ["No snapshot data available."]
+    for line in lines:
+        p.drawString(40, y, line)
+        y -= 16
+    p.showPage()
+    p.save()
+    buffer.seek(0)
+    response = HttpResponse(buffer.getvalue(), content_type="application/pdf")
+    response["Content-Disposition"] = f'attachment; filename="{agent_name}_report.pdf"'
+    return response

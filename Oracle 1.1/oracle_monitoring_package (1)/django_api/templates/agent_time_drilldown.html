@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ agent_name }} Time Drill-down</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #f5f7fb; color: #222; }
+        .header { background: #0d3b66; color: #fff; padding: 18px 24px; }
+        .container { max-width: 1500px; margin: 20px auto; padding: 0 16px 24px; }
+        .card { background: #fff; border-radius: 8px; box-shadow: 0 1px 8px rgba(0,0,0,.08); padding: 16px; margin-bottom: 16px; overflow-x: auto; }
+        .stats { display: grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap: 10px; }
+        .stat { background: #f8fbff; border: 1px solid #dce7f5; border-radius: 6px; padding: 10px; }
+        .k { font-size: 11px; text-transform: uppercase; color: #555; }
+        .v { margin-top: 4px; font-size: 20px; font-weight: 700; color: #0d3b66; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 9px; border-bottom: 1px solid #eee; text-align: left; font-size: 12px; }
+        th { background: #f7f9fd; }
+        a { color: #1d4ed8; text-decoration: none; font-weight: 600; }
+        a:hover { text-decoration: underline; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h2 style="margin:0;">Agent Time Drill-down - {{ agent_name }}</h2>
+        <div style="font-size:13px;margin-top:6px;">
+            Metric: {{ metric }} | Snapshot Time: {{ center_time|date:"Y-m-d H:i:s" }}
+        </div>
+    </div>
+
+    <div class="container">
+        {% if used_fallback %}
+        <div class="card" style="border-left:4px solid #e67e22;">
+            Exact point had no SQL/wait samples. Showing nearest available sample window around
+            <strong>{{ fallback_time|date:"Y-m-d H:i:s" }}</strong>.
+        </div>
+        {% endif %}
+
+        <div class="card">
+            <a href="{% url 'agent_detail' agent_name %}">Back to Agent Details</a>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">Metric Values in Selected Time Window</h3>
+            <canvas id="metricWindowChart" style="max-height:320px;"></canvas>
+        </div>
+
+        <div class="card stats">
+            <div class="stat"><div class="k">Avg DB CPU</div><div class="v">{{ stats.db_cpu_avg|default_if_none:0|floatformat:2 }}</div></div>
+            <div class="stat"><div class="k">Max DB CPU</div><div class="v">{{ stats.db_cpu_max|default_if_none:0|floatformat:2 }}</div></div>
+            <div class="stat"><div class="k">Avg Host CPU</div><div class="v">{{ stats.host_cpu_avg|default_if_none:0|floatformat:2 }}</div></div>
+            <div class="stat"><div class="k">Max Host CPU</div><div class="v">{{ stats.host_cpu_max|default_if_none:0|floatformat:2 }}</div></div>
+            <div class="stat"><div class="k">Avg Sessions</div><div class="v">{{ stats.sessions_avg|default_if_none:0|floatformat:2 }}</div></div>
+            <div class="stat"><div class="k">Max Sessions</div><div class="v">{{ stats.sessions_max|default_if_none:0 }}</div></div>
+        </div>
+
+        <div class="card stats">
+            <div class="stat"><div class="k">SQL CPU Delta (Total)</div><div class="v">{{ total_sql_cpu|default:0 }}</div></div>
+            <div class="stat"><div class="k">SQL Elapsed Delta (Total)</div><div class="v">{{ total_sql_elapsed|default:0 }}</div></div>
+            <div class="stat"><div class="k">Buffer Gets (Total)</div><div class="v">{{ total_sql_buffer|default:0 }}</div></div>
+            <div class="stat"><div class="k">Disk Reads (Total)</div><div class="v">{{ total_sql_disk|default:0 }}</div></div>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">RCA Quick Findings</h3>
+            <ul>
+                {% for finding in rca_findings %}
+                <li>{{ finding }}</li>
+                {% empty %}
+                <li>No clear RCA signal for this snapshot yet. Capture more samples and compare adjacent spikes.</li>
+                {% endfor %}
+            </ul>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">Top SQL Contributors for This Snapshot</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>SQL ID</th>
+                        <th>Schema</th>
+                        <th>Module</th>
+                        <th>CPU Delta</th>
+                        <th>CPU % Share</th>
+                        <th>Elapsed Delta</th>
+                        <th>Elapsed % Share</th>
+                        <th>Buffer Gets</th>
+                        <th>Buffer % Share</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in sql_contributors %}
+                    <tr>
+                        <td><a href="{% url 'sql_detail' r.sql_id %}?agent={{ agent_name|urlencode }}">{{ r.sql_id }}</a></td>
+                        <td>{{ r.schema }}</td>
+                        <td>{{ r.module }}</td>
+                        <td>{{ r.cpu_delta }}</td>
+                        <td>{{ r.cpu_pct|floatformat:2 }}%</td>
+                        <td>{{ r.elapsed_delta }}</td>
+                        <td>{{ r.elapsed_pct|floatformat:2 }}%</td>
+                        <td>{{ r.buffer_delta }}</td>
+                        <td>{{ r.buffer_pct|floatformat:2 }}%</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="9">No SQL contribution data for this snapshot.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">SQL IDs Running in This Time Window</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Timestamp</th>
+                        <th>SQL ID</th>
+                        <th>Schema</th>
+                        <th>Module</th>
+                        <th>CPU Delta</th>
+                        <th>Elapsed Delta</th>
+                        <th>Buffer Gets</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for s in sql_rows %}
+                    <tr>
+                        <td>{{ s.timestamp|date:"Y-m-d H:i:s" }}</td>
+                        <td><a href="{% url 'sql_detail' s.sql_id %}?agent={{ agent_name|urlencode }}">{{ s.sql_id }}</a></td>
+                        <td>{{ s.parsing_schema_name|default:"-" }}</td>
+                        <td>{{ s.module|default:"-" }}</td>
+                        <td>{{ s.cpu_time_delta }}</td>
+                        <td>{{ s.elapsed_time_delta }}</td>
+                        <td>{{ s.buffer_gets_delta }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="7">No SQL samples found for this exact clicked snapshot.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">Wait Events in This Time Window</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Wait Event</th>
+                        <th>Total Waiting Sessions</th>
+                        <th>Unique SQL IDs</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for w in wait_events %}
+                    <tr>
+                        <td>{{ w.event }}</td>
+                        <td>{{ w.total_sessions }}</td>
+                        <td>{{ w.unique_sql }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="3">No wait event samples for this exact clicked snapshot.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">Wait Classes in This Time Window</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Wait Class</th>
+                        <th>Total Waiting Sessions</th>
+                        <th>Unique SQL IDs</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for w in wait_classes %}
+                    <tr>
+                        <td>{{ w.wait_class|default:"-" }}</td>
+                        <td>{{ w.total_sessions }}</td>
+                        <td>{{ w.unique_sql }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="3">No wait class samples for this exact clicked snapshot.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">Event to SQL Mapping (RCA Linkage)</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Wait Event</th>
+                        <th>SQL ID</th>
+                        <th>Session Count</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for x in wait_sql_links %}
+                    <tr>
+                        <td>{{ x.event }}</td>
+                        <td><a href="{% url 'sql_detail' x.sql_id %}?agent={{ agent_name|urlencode }}">{{ x.sql_id }}</a></td>
+                        <td>{{ x.total_sessions }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="3">No event-to-SQL mapping rows found for this snapshot.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        const chartData = {{ chart_data|safe }};
+        if (chartData && chartData.labels && chartData.labels.length > 0) {
+            new Chart(document.getElementById('metricWindowChart'), {
+                type: 'line',
+                data: {
+                    labels: chartData.labels,
+                    datasets: [{
+                        label: '{{ metric }}',
+                        data: chartData.values,
+                        borderColor: '#0d3b66',
+                        backgroundColor: 'rgba(13,59,102,0.1)',
+                        fill: true,
+                        tension: 0.25,
+                        pointRadius: 3
+                    }]
+                },
+                options: { responsive: true, scales: { y: { beginAtZero: true } } }
+            });
+        }
+    </script>
+</body>
+</html>

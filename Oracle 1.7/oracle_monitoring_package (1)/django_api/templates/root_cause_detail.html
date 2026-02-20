@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title }}</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #f5f5f5; margin: 0; color: #333; }
+        .header { background: #1f3b70; color: #fff; padding: 20px 32px; }
+        .header h1 { margin: 0; font-size: 24px; }
+        .header p { margin: 8px 0 0; font-size: 13px; color: #d7e3ff; }
+        .container { max-width: 1400px; margin: 20px auto; padding: 0 20px 30px; }
+        .card { background: #fff; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.1); padding: 20px; margin-bottom: 20px; overflow-x: auto; }
+        .card h2 { margin: 0 0 14px; font-size: 18px; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 10px; border-bottom: 1px solid #eee; font-size: 13px; text-align: left; }
+        th { background: #f5f7fb; font-weight: 600; }
+        .links a { color: #2a5bd7; text-decoration: none; margin-right: 16px; font-weight: 600; }
+        .links a:hover { text-decoration: underline; }
+        .muted { color: #666; font-size: 13px; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>{{ title }}</h1>
+        <p>
+            {% if agent_name %}Agent: {{ agent_name }} | {% endif %}
+            Window: {{ window_start|date:"Y-m-d H:i:s" }} to {{ window_end|date:"Y-m-d H:i:s" }}
+            {% if event_name %}| Wait Event: {{ event_name }}{% endif %}
+        </p>
+    </div>
+    <div class="container">
+        <div class="card links">
+            <a href="{% url 'issue_analysis' %}">Back to Issue Analysis</a>
+            <a href="{% url 'dashboard' %}">Back to Dashboard</a>
+        </div>
+
+        {% if chart_data %}
+        <div class="card">
+            <h2>Top SQL Impact</h2>
+            <canvas id="sqlImpactChart" style="max-height:320px;"></canvas>
+        </div>
+        {% endif %}
+
+        {% if wait_breakdown %}
+        <div class="card">
+            <h2>Wait Event Breakdown in Incident Window</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Wait Event</th>
+                        <th>Total Waiting Sessions</th>
+                        <th>Unique SQL IDs</th>
+                        <th>Drill-down</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for w in wait_breakdown %}
+                    <tr>
+                        <td>{{ w.event }}</td>
+                        <td>{{ w.total_sessions }}</td>
+                        <td>{{ w.unique_sql }}</td>
+                        <td>
+                            <a href="{% url 'root_cause_detail' %}?issue_type=wait_event&event={{ w.event|urlencode }}{% if agent_name %}&agent={{ agent_name|urlencode }}{% endif %}&at={{ center_time|date:'c'|urlencode }}">
+                                View SQL IDs
+                            </a>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+
+        {% if event_name %}
+        <div class="card">
+            <h2>SQL IDs Waiting on "{{ event_name }}"</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>SQL ID</th>
+                        <th>Total Waiting Sessions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in event_sql %}
+                    <tr>
+                        <td>
+                            <a href="{% url 'sql_detail' row.sql_id %}{% if agent_name %}?agent={{ agent_name|urlencode }}{% endif %}">
+                                {{ row.sql_id }}
+                            </a>
+                        </td>
+                        <td>{{ row.total_sessions }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="2" class="muted">No SQL samples found for this wait event in the selected window.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+
+        <div class="card">
+            <h2>Top SQL Candidates</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Timestamp</th>
+                        <th>SQL ID</th>
+                        <th>Schema</th>
+                        <th>Module</th>
+                        <th>{{ metric_label }}</th>
+                        <th>Elapsed Delta</th>
+                        <th>CPU Delta</th>
+                        <th>Buffer Gets Delta</th>
+                        <th>Executions Delta</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for sql in top_sql %}
+                    <tr>
+                        <td>{{ sql.timestamp|date:"Y-m-d H:i:s" }}</td>
+                        <td>
+                            <a href="{% url 'sql_detail' sql.sql_id %}{% if agent_name %}?agent={{ agent_name|urlencode }}{% endif %}">
+                                {{ sql.sql_id }}
+                            </a>
+                        </td>
+                        <td>{{ sql.parsing_schema_name|default:"-" }}</td>
+                        <td>{{ sql.module|default:"-" }}</td>
+                        <td>
+                            {% if issue_type == 'high_cpu' %}{{ sql.cpu_time_delta }}
+                            {% elif issue_type == 'high_reads' %}{{ sql.buffer_gets_delta }}
+                            {% else %}{{ sql.elapsed_time_delta }}{% endif %}
+                        </td>
+                        <td>{{ sql.elapsed_time_delta }}</td>
+                        <td>{{ sql.cpu_time_delta }}</td>
+                        <td>{{ sql.buffer_gets_delta }}</td>
+                        <td>{{ sql.executions_delta }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="9" class="muted">No SQL samples captured in this time window.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        const chartData = {{ chart_data|safe }};
+        if (chartData && chartData.labels && chartData.labels.length > 0) {
+            new Chart(document.getElementById('sqlImpactChart'), {
+                type: 'bar',
+                data: {
+                    labels: chartData.labels,
+                    datasets: [{
+                        label: '{{ metric_label }}',
+                        data: chartData.values,
+                        backgroundColor: 'rgba(42, 91, 215, 0.75)',
+                        borderColor: '#1f3b70',
+                        borderWidth: 1
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    scales: { y: { beginAtZero: true } },
+                    plugins: { legend: { display: true } }
+                }
+            });
+        }
+    </script>
+</body>
+</html>

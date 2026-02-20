@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - {{ provider }} Cloud</title>
+    <style>
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, sans-serif; background: #f4f7fb; color: #1f2937; }
+        .header { background: #0f4c75; color: #fff; padding: 16px 20px; display:flex; justify-content:space-between; align-items:center; }
+        .header a { color:#fff; text-decoration:none; font-weight:700; border:1px solid rgba(255,255,255,.4); padding:6px 10px; border-radius:8px; }
+        .container { max-width: 980px; margin: 18px auto; padding: 0 14px 22px; }
+        .card { background:#fff; border:1px solid #d8e2ef; border-radius:10px; padding:14px; margin-bottom:12px; }
+        table { width:100%; border-collapse:collapse; }
+        th, td { padding:9px; border-bottom:1px solid #e2e8f0; text-align:left; font-size:12px; }
+        th { background:#f8fafc; color:#475569; text-transform:uppercase; font-size:11px; letter-spacing:.3px; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div><strong>ActMon - {{ provider }} Cloud</strong></div>
+        <div><a href="{% url 'dashboard' %}">Back Dashboard</a></div>
+    </div>
+    <div class="container">
+        <div class="card">
+            <h2 style="margin-top:0;">{{ provider }} integration is scaffolded</h2>
+            <p style="font-size:13px; color:#475569;">
+                This page is ready for phase-2 implementation. We can add credential onboarding, subscription/account discovery,
+                and instance/storage sync similar to Oracle flow.
+            </p>
+        </div>
+        <div class="card">
+            <h3 style="margin-top:0;">Registered {{ provider }} Accounts</h3>
+            <table>
+                <thead><tr><th>Account Name</th><th>Tenant/Sub ID</th><th>Region</th><th>Environment</th><th>Status</th></tr></thead>
+                <tbody>
+                    {% for a in accounts %}
+                    <tr>
+                        <td>{{ a.account_name }}</td>
+                        <td>{{ a.tenant_identifier|default:"-" }}</td>
+                        <td>{{ a.region|default:"-" }}</td>
+                        <td>{{ a.environment }}</td>
+                        <td>{% if a.is_active %}Active{% else %}Inactive{% endif %}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="5">No {{ provider }} accounts registered yet.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</body>
+</html>

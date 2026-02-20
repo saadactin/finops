@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Agent Overview</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@500&display=swap');
+        :root {
+            --bg: #f0f5fb;
+            --bg-soft: #f7fafd;
+            --card: #ffffff;
+            --text: #122033;
+            --muted: #5f7187;
+            --line: #d9e4f0;
+            --brand: #0e466f;
+            --brand-2: #117e7d;
+            --ok: #0f9f5a;
+            --bad: #d93f36;
+            --warn: #c98a09;
+            --shadow: 0 8px 20px rgba(16, 41, 69, 0.08);
+        }
+        body {
+            margin: 0;
+            font-family: 'Space Grotesk', sans-serif;
+            background:
+                radial-gradient(circle at 8% 8%, #d9eaf9 0, transparent 35%),
+                radial-gradient(circle at 88% 20%, #d4f2ef 0, transparent 32%),
+                var(--bg);
+            color: var(--text);
+        }
+        body.dark {
+            --bg: #0b1220;
+            --bg-soft: #0f1a2b;
+            --card: #121d33;
+            --text: #dce8fb;
+            --muted: #98abc7;
+            --line: #243754;
+            --brand: #2a7baa;
+            --brand-2: #23b3a4;
+            --shadow: 0 12px 26px rgba(0, 0, 0, 0.35);
+        }
+        .header {
+            background: linear-gradient(120deg, var(--brand), var(--brand-2));
+            color: #fff;
+            padding: 18px 28px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            box-shadow: var(--shadow);
+        }
+        .header h1 { margin: 0; font-size: 24px; letter-spacing: 0.2px; }
+        .header .meta { font-size: 12px; color: rgba(238, 250, 255, 0.9); }
+        .header a {
+            color: #fff;
+            text-decoration: none;
+            font-weight: 700;
+            border: 1px solid rgba(255,255,255,.45);
+            padding: 8px 11px;
+            border-radius: 8px;
+            transition: all .2s ease;
+        }
+        .header a:hover { background: rgba(255,255,255,.16); transform: translateY(-1px); }
+        .container { max-width: 1600px; margin: 18px auto; padding: 0 16px 24px; }
+        .filters {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            padding: 14px;
+            box-shadow: var(--shadow);
+            display: flex;
+            gap: 12px;
+            align-items: center;
+            flex-wrap: wrap;
+            margin-bottom: 14px;
+        }
+        .filters label { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+        .filters select, .filters button {
+            padding: 8px 10px;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            background: var(--bg-soft);
+            color: var(--text);
+            font-family: 'Space Grotesk', sans-serif;
+            font-size: 12px;
+        }
+        .filters button {
+            background: linear-gradient(120deg, var(--brand), var(--brand-2));
+            color: #fff;
+            border: 0;
+            font-weight: 700;
+            padding: 8px 14px;
+        }
+        .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 14px; }
+        .stat {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            padding: 12px;
+            box-shadow: var(--shadow);
+            animation: rise .25s ease;
+        }
+        .stat-link {
+            text-decoration: none;
+            color: inherit;
+            display: block;
+        }
+        .stat.clickable { cursor: pointer; transition: transform .16s ease, box-shadow .16s ease; }
+        .stat.clickable:hover { transform: translateY(-2px); box-shadow: 0 10px 22px rgba(16, 41, 69, 0.15); }
+        @keyframes rise { from { opacity:.8; transform: translateY(4px);} to {opacity:1; transform: translateY(0);} }
+        .stat .k { font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: .4px; }
+        .stat .v { margin-top: 6px; font-size: 28px; font-weight: 700; color: var(--brand); line-height: 1; }
+        .panel {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            box-shadow: var(--shadow);
+            overflow: auto;
+        }
+        table { width: 100%; border-collapse: collapse; min-width: 1200px; }
+        th, td { padding: 11px 10px; border-bottom: 1px solid var(--line); font-size: 12px; text-align: left; }
+        th {
+            background: color-mix(in srgb, var(--card) 70%, #d7ebf9);
+            color: var(--muted);
+            position: sticky;
+            top: 0;
+            z-index: 1;
+            text-transform: uppercase;
+            letter-spacing: .45px;
+            font-size: 11px;
+        }
+        tr:hover { background: color-mix(in srgb, var(--bg-soft) 80%, #ffffff); }
+        .status { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; }
+        .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; box-shadow: 0 0 0 3px rgba(0,0,0,.05); }
+        .dot.online { background: var(--ok); }
+        .dot.offline { background: var(--bad); }
+        .badge { padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+        .badge.prod { background: #fee2e2; color: #991b1b; }
+        .badge.uat { background: #fef3c7; color: #92400e; }
+        .badge.dev { background: #dbeafe; color: #1e3a8a; }
+        .agent-link { color: color-mix(in srgb, var(--brand) 80%, #2563eb); text-decoration: none; font-weight: 700; }
+        .agent-link:hover { text-decoration: underline; }
+        .small { color: var(--muted); font-size: 11px; }
+        .offline-duration { font-family: 'JetBrains Mono', monospace; }
+        @media (max-width: 768px) {
+            .header { padding: 14px 16px; }
+            .header h1 { font-size: 20px; }
+            .container { padding: 0 10px 16px; }
+            .filters { gap: 8px; }
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <h1>ActMon - Agent Overview</h1>
+            <div class="meta">Auto-refresh every 30 seconds | Logged in as {{ user.username }}</div>
+        </div>
+        <div>
+            <a href="{% url 'notifications' %}" style="margin-right:8px;">Notifications</a>
+            <a href="#" onclick="toggleTheme();return false;" style="margin-right:8px;">Theme</a>
+            <a href="{% url 'logout' %}">Logout</a>
+        </div>
+    </div>
+
+    <div class="container">
+        <form class="filters" method="get">
+            <label>Environment</label>
+            <select name="environment">
+                <option value="">All</option>
+                {% for env in environment_options %}
+                <option value="{{ env }}" {% if env == selected_environment %}selected{% endif %}>{{ env }}</option>
+                {% endfor %}
+            </select>
+
+            <label>Operating System</label>
+            <select name="os_type">
+                <option value="">All</option>
+                {% for os in os_type_options %}
+                <option value="{{ os }}" {% if os == selected_os_type %}selected{% endif %}>{{ os }}</option>
+                {% endfor %}
+            </select>
+
+            <label>Status</label>
+            <select name="status">
+                <option value="">All</option>
+                <option value="online" {% if selected_status == 'online' %}selected{% endif %}>Online</option>
+                <option value="offline" {% if selected_status == 'offline' %}selected{% endif %}>Offline</option>
+            </select>
+
+            <label>Instance Type</label>
+            <select name="instance_type">
+                <option value="">All</option>
+                {% for it in instance_type_options %}
+                <option value="{{ it }}" {% if it == selected_instance_type %}selected{% endif %}>{{ it }}</option>
+                {% endfor %}
+            </select>
+
+            <label>Time Range</label>
+            <select name="hours">
+                {% for opt in time_options %}
+                <option value="{{ opt }}" {% if opt == hours %}selected{% endif %}>
+                    {% if opt == 1 %}Last Hour{% elif opt == 6 %}Last 6 Hours{% elif opt == 24 %}Last 24 Hours{% elif opt == 168 %}Last 7 Days{% endif %}
+                </option>
+                {% endfor %}
+            </select>
+
+            <button type="submit">Apply</button>
+        </form>
+
+        <div class="stats">
+            <div class="stat"><div class="k">Registered Agents</div><div class="v">{{ agent_overview|length }}</div></div>
+            <div class="stat"><div class="k">Online</div><div class="v">{{ online_count }}</div></div>
+            <div class="stat"><div class="k">Offline</div><div class="v">{{ offline_count }}</div></div>
+            <a class="stat-link" href="{% url 'status_breakdown' 'healthy' %}?hours={{ hours }}{% if selected_environment %}&environment={{ selected_environment|urlencode }}{% endif %}{% if selected_os_type %}&os_type={{ selected_os_type|urlencode }}{% endif %}{% if selected_status %}&agent_status={{ selected_status|urlencode }}{% endif %}{% if selected_instance_type %}&instance_type={{ selected_instance_type|urlencode }}{% endif %}">
+                <div class="stat clickable"><div class="k">Healthy (Click)</div><div class="v">{{ health_counts.healthy }}</div></div>
+            </a>
+            <a class="stat-link" href="{% url 'status_breakdown' 'warning' %}?hours={{ hours }}{% if selected_environment %}&environment={{ selected_environment|urlencode }}{% endif %}{% if selected_os_type %}&os_type={{ selected_os_type|urlencode }}{% endif %}{% if selected_status %}&agent_status={{ selected_status|urlencode }}{% endif %}{% if selected_instance_type %}&instance_type={{ selected_instance_type|urlencode }}{% endif %}">
+                <div class="stat clickable"><div class="k">Warning (Click)</div><div class="v">{{ health_counts.warning }}</div></div>
+            </a>
+            <a class="stat-link" href="{% url 'status_breakdown' 'critical' %}?hours={{ hours }}{% if selected_environment %}&environment={{ selected_environment|urlencode }}{% endif %}{% if selected_os_type %}&os_type={{ selected_os_type|urlencode }}{% endif %}{% if selected_status %}&agent_status={{ selected_status|urlencode }}{% endif %}{% if selected_instance_type %}&instance_type={{ selected_instance_type|urlencode }}{% endif %}">
+                <div class="stat clickable"><div class="k">Critical (Click)</div><div class="v">{{ health_counts.critical }}</div></div>
+            </a>
+        </div>
+
+        <div class="panel">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Agent Name</th>
+                        <th>Hostname</th>
+                        <th>IP Address</th>
+                        <th>Operating System</th>
+                        <th>Agent Version</th>
+                        <th>Environment</th>
+                        <th>Instance Type</th>
+                        <th>Last Heartbeat</th>
+                        <th>Status</th>
+                        <th>Current Uptime</th>
+                        <th>Offline Since</th>
+                        <th>Offline Duration</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for a in agent_overview %}
+                    <tr>
+                        <td><a class="agent-link" href="{% url 'agent_detail' a.agent_name %}">{{ a.agent_name }}</a></td>
+                        <td>{{ a.hostname|default:"-" }}</td>
+                        <td>{{ a.ip_address|default:"-" }}</td>
+                        <td>{{ a.os_type|default:"-" }}</td>
+                        <td>{{ a.agent_version|default:"-" }}</td>
+                        <td>
+                            {% if a.environment == 'Production' %}
+                            <span class="badge prod">Production</span>
+                            {% elif a.environment == 'UAT' %}
+                            <span class="badge uat">UAT</span>
+                            {% else %}
+                            <span class="badge dev">Development</span>
+                            {% endif %}
+                        </td>
+                        <td>{{ a.instance_type|default:"-" }}</td>
+                        <td>{{ a.last_heartbeat|date:"Y-m-d H:i:s"|default:"-" }}</td>
+                        <td>
+                            {% if a.is_online %}
+                            <span class="status"><span class="dot online"></span>Online</span>
+                            {% else %}
+                            <span class="status"><span class="dot offline"></span>Offline</span>
+                            {% endif %}
+                        </td>
+                        <td>{{ a.current_uptime }}</td>
+                        <td>{% if a.offline_since %}{{ a.offline_since|date:"Y-m-d H:i:s" }}{% else %}<span class="small">-</span>{% endif %}</td>
+                        <td>
+                            {% if not a.is_online %}
+                            <span class="offline-duration" data-offline-seconds="{{ a.offline_seconds }}">{{ a.offline_duration }}</span>
+                            {% else %}
+                            <span class="small">-</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="11">No agents found for selected filters.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        function fmt(sec) {
+            sec = Math.max(parseInt(sec || 0, 10), 0);
+            const h = String(Math.floor(sec / 3600)).padStart(2, '0');
+            const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+            const s = String(sec % 60).padStart(2, '0');
+            return `${h}:${m}:${s}`;
+        }
+        function tickOfflineDurations() {
+            document.querySelectorAll('.offline-duration').forEach((el) => {
+                const next = (parseInt(el.dataset.offlineSeconds || '0', 10) + 1);
+                el.dataset.offlineSeconds = String(next);
+                el.textContent = fmt(next);
+            });
+        }
+        setInterval(tickOfflineDurations, 1000);
+        setInterval(() => window.location.reload(), 30000);
+        function applyTheme() {
+            const mode = localStorage.getItem('theme_mode') || 'light';
+            document.body.classList.toggle('dark', mode === 'dark');
+        }
+        function toggleTheme() {
+            const mode = localStorage.getItem('theme_mode') || 'light';
+            localStorage.setItem('theme_mode', mode === 'dark' ? 'light' : 'dark');
+            applyTheme();
+        }
+        applyTheme();
+    </script>
+</body>
+</html>

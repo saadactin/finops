@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Oracle Cloud Cost Analysis</title>
+    <style>
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, sans-serif; background: #f4f7fb; color: #1f2937; }
+        .header { background: #0f4c75; color: #fff; padding: 16px 20px; display:flex; justify-content:space-between; align-items:center; }
+        .header a { color:#fff; text-decoration:none; font-weight:700; border:1px solid rgba(255,255,255,.4); padding:6px 10px; border-radius:8px; }
+        .container { max-width: 1500px; margin: 18px auto; padding: 0 14px 22px; }
+        .filters, .card { background:#fff; border:1px solid #d8e2ef; border-radius:10px; padding:12px; margin-bottom:12px; }
+        .filters { display:flex; gap:10px; align-items:end; flex-wrap:wrap; }
+        label { display:block; font-size:11px; color:#64748b; text-transform:uppercase; font-weight:700; margin-bottom:4px; }
+        select, button { border:1px solid #cbd5e1; border-radius:8px; padding:8px 10px; font-size:12px; }
+        button { background:#0f4c75; color:#fff; border:0; font-weight:700; cursor:pointer; }
+        .stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(200px,1fr)); gap:10px; }
+        .stat { border:1px solid #e2e8f0; border-radius:10px; padding:10px; background:#f8fbff; }
+        .k { font-size:11px; color:#64748b; text-transform:uppercase; font-weight:700; }
+        .v { margin-top:6px; font-size:26px; font-weight:700; color:#0f4c75; }
+        table { width:100%; border-collapse:collapse; min-width:840px; }
+        th, td { padding:9px; border-bottom:1px solid #e2e8f0; text-align:left; font-size:12px; }
+        th { background:#f8fafc; color:#475569; text-transform:uppercase; font-size:11px; letter-spacing:.3px; }
+        .type { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; }
+        .type.instance { background:#dbeafe; color:#1e3a8a; }
+        .type.storage { background:#dcfce7; color:#166534; }
+        .type.database { background:#ede9fe; color:#5b21b6; }
+        .type.networking { background:#fef3c7; color:#92400e; }
+        .type.object_storage { background:#cffafe; color:#155e75; }
+        .type.other { background:#e2e8f0; color:#334155; }
+        .tip-list { margin:0; padding-left:18px; }
+        .tip-list li { margin:5px 0; font-size:13px; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div><strong>ActMon - Oracle Cloud Cost Analysis (Estimated, No OCI Console Changes)</strong></div>
+        <div>
+            <a href="{% url 'oracle_cloud_inventory' %}" style="margin-right:8px;">Oracle Inventory</a>
+            <a href="{% url 'oracle_cloud_register' %}" style="margin-right:8px;">Register Oracle</a>
+            <a href="{% url 'dashboard' %}">Back Dashboard</a>
+        </div>
+    </div>
+
+    <div class="container">
+        <form class="filters" method="get">
+            <div>
+                <label>Tenancy</label>
+                <select name="tenancy_id">
+                    <option value="">All</option>
+                    {% for t in tenancies %}
+                    <option value="{{ t.id }}" {% if selected_tenancy_id == t.id %}selected{% endif %}>{{ t.tenancy_name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div>
+                <label>Compartment</label>
+                <select name="compartment_id">
+                    <option value="">All</option>
+                    {% for c in compartments %}
+                    <option value="{{ c.id }}" {% if selected_compartment_id == c.id %}selected{% endif %}>{{ c.compartment_name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div><button type="submit">Apply</button></div>
+            <div>
+                <a href="?auto_sync=1{% if selected_tenancy_id %}&tenancy_id={{ selected_tenancy_id }}{% endif %}{% if selected_compartment_id %}&compartment_id={{ selected_compartment_id }}{% endif %}" style="text-decoration:none;">
+                    <button type="button">Run Discovery Now</button>
+                </a>
+            </div>
+            <div>
+                <label>Actual Cost Window (Days)</label>
+                <select name="cost_days">
+                    <option value="7" {% if cost_days == 7 %}selected{% endif %}>7</option>
+                    <option value="30" {% if cost_days == 30 %}selected{% endif %}>30</option>
+                    <option value="60" {% if cost_days == 60 %}selected{% endif %}>60</option>
+                    <option value="90" {% if cost_days == 90 %}selected{% endif %}>90</option>
+                </select>
+            </div>
+            <div>
+                <input type="hidden" name="actual_cost" value="1">
+                <button type="submit">Fetch Actual OCI Cost</button>
+            </div>
+        </form>
+
+        {% if sync_messages %}
+        <div class="card" style="border-left:4px solid #16a34a;">
+            <h3 style="margin-top:0;">Discovery Sync Result</h3>
+            <ul class="tip-list">
+                {% for m in sync_messages %}
+                <li>{{ m }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+        {% if sync_errors %}
+        <div class="card" style="border-left:4px solid #dc2626;">
+            <h3 style="margin-top:0;">Discovery Sync Errors</h3>
+            <ul class="tip-list">
+                {% for e in sync_errors %}
+                <li>{{ e }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+
+        {% if no_discovery_data %}
+        <div class="card" style="border-left:4px solid #f59e0b;">
+            No discovered Oracle cloud resources found for current DB/filter. Click <strong>Run Discovery Now</strong> or register/sync Oracle account first.
+        </div>
+        {% endif %}
+
+        {% if actual_cost %}
+        <div class="card" style="border-left:4px solid #2563eb;">
+            <h3 style="margin-top:0;">Actual OCI Cost by Service</h3>
+            <div style="font-size:12px; color:#64748b; margin-bottom:8px;">
+                Window: {{ actual_cost_window|default:"-" }}
+            </div>
+            <div class="stats">
+                <div class="stat">
+                    <div class="k">Actual Total ({{ actual_cost_currency }})</div>
+                    <div class="v">{% if actual_cost_total != None %}{{ actual_cost_total|floatformat:2 }}{% else %}-{% endif %}</div>
+                </div>
+                <div class="stat">
+                    <div class="k">Services Reported</div>
+                    <div class="v">{{ actual_cost_rows|length }}</div>
+                </div>
+            </div>
+            <table style="margin-top:10px;">
+                <thead><tr><th>Service</th><th>Amount ({{ actual_cost_currency }})</th></tr></thead>
+                <tbody>
+                    {% for row in actual_cost_rows %}
+                    <tr><td>{{ row.service }}</td><td>{{ row.amount|floatformat:2 }}</td></tr>
+                    {% empty %}
+                    <tr><td colspan="2">No actual usage/cost rows returned.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+        {% if actual_cost_errors %}
+        <div class="card" style="border-left:4px solid #dc2626;">
+            <h3 style="margin-top:0;">Actual OCI Cost Errors</h3>
+            <ul class="tip-list">
+                {% for e in actual_cost_errors %}
+                <li>{{ e }}</li>
+                {% endfor %}
+            </ul>
+            <div style="margin-top:8px; font-size:12px; color:#64748b;">
+                Quick auth checklist: Tenant Identifier = <code>ocid1.tenancy...</code>, OCI User OCID = <code>ocid1.user...</code>,
+                fingerprint matches uploaded private key, and passphrase provided if key is encrypted.
+            </div>
+        </div>
+        {% endif %}
+
+        <div class="card">
+            <div class="stats">
+                <div class="stat"><div class="k">Estimated Monthly Cost</div><div class="v">${{ total_monthly|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">Estimated Annual Run Rate</div><div class="v">${{ annual_run_rate|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">Instance Monthly</div><div class="v">${{ total_instance|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">Storage Monthly</div><div class="v">${{ total_storage|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">Database Monthly</div><div class="v">${{ total_database|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">Networking Monthly</div><div class="v">${{ total_networking|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">Object Storage Monthly</div><div class="v">${{ total_object_storage|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">Other Monthly</div><div class="v">${{ total_other|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">Resources Counted</div><div class="v">{{ resource_count }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">Cost Optimization Insights</h3>
+            <ul class="tip-list">
+                {% for s in savings_ideas %}
+                <li>{{ s }}</li>
+                {% endfor %}
+            </ul>
+            <div style="margin-top:8px; font-size:12px; color:#64748b;">
+                Note: values are estimated in USD/month using ActMon rates. You can tune rates via env vars for your pricing model.
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">Top Cost Drivers (Resources)</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Type</th>
+                        <th>Tenancy</th>
+                        <th>Compartment</th>
+                        <th>Resource</th>
+                        <th>State</th>
+                        <th>Shape/Tier</th>
+                        <th>Size GB</th>
+                        <th>Estimated Monthly USD</th>
+                        <th>Rate Source</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in top_resources %}
+                    <tr>
+                        <td><span class="type {{ row.resource.resource_type }}">{{ row.resource.resource_type }}</span></td>
+                        <td>{{ row.resource.compartment.tenancy.tenancy_name }}</td>
+                        <td>{{ row.resource.compartment.compartment_name }}</td>
+                        <td>{{ row.resource.resource_name }}</td>
+                        <td>{{ row.resource.lifecycle_state|default:"-" }}</td>
+                        <td>{{ row.resource.shape_or_tier|default:"-" }}</td>
+                        <td>{{ row.resource.size_gb|floatformat:1 }}</td>
+                        <td>${{ row.monthly_cost|floatformat:2 }}</td>
+                        <td>{{ row.cost_source }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="9">No resources available for cost analysis.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">Cost by Tenancy</h3>
+            <table>
+                <thead><tr><th>Tenancy</th><th>Estimated Monthly USD</th></tr></thead>
+                <tbody>
+                    {% for t in top_tenancies %}
+                    <tr><td>{{ t.name }}</td><td>${{ t.monthly_cost|floatformat:2 }}</td></tr>
+                    {% empty %}
+                    <tr><td colspan="2">No tenancy data.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">Cost by Compartment</h3>
+            <table>
+                <thead><tr><th>Compartment Path</th><th>Estimated Monthly USD</th></tr></thead>
+                <tbody>
+                    {% for c in top_compartments %}
+                    <tr><td>{{ c.name }}</td><td>${{ c.monthly_cost|floatformat:2 }}</td></tr>
+                    {% empty %}
+                    <tr><td colspan="2">No compartment data.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">Cost by Resource Type</h3>
+            <table>
+                <thead><tr><th>Type</th><th>Estimated Monthly USD</th></tr></thead>
+                <tbody>
+                    {% for t in by_type %}
+                    <tr><td>{{ t.name }}</td><td>${{ t.monthly_cost|floatformat:2 }}</td></tr>
+                    {% empty %}
+                    <tr><td colspan="2">No type data.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</body>
+</html>

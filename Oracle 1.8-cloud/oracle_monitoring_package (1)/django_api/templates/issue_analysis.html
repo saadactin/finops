@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title }} - Issue Analysis</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&display=swap');
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        :root {
+            --bg: #f2f6fb;
+            --card: #ffffff;
+            --line: #dce6f0;
+            --text: #1f2937;
+            --muted: #64748b;
+            --crit: #bf2626;
+            --warn: #b26f0b;
+            --shadow: 0 10px 24px rgba(17, 39, 64, .08);
+        }
+        body {
+            font-family: 'Space Grotesk', sans-serif;
+            background:
+                radial-gradient(circle at 8% 8%, #f6d7d7 0, transparent 28%),
+                radial-gradient(circle at 84% 15%, #d9e8f8 0, transparent 32%),
+                var(--bg);
+            color: var(--text);
+        }
+        .header {
+            background: linear-gradient(120deg, #c92b2b, #8f1f1f);
+            color: white;
+            padding: 20px 32px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            box-shadow: var(--shadow);
+        }
+        .header h1 { font-size: 24px; }
+        .breadcrumb { color: rgba(255, 255, 255, 0.76); font-size: 13px; }
+        .breadcrumb a { color: white; text-decoration: none; font-weight: 700; }
+        .breadcrumb a:hover { text-decoration: underline; }
+        .user-info { display: flex; align-items: center; gap: 20px; }
+        .logout-btn {
+            background-color: rgba(255, 255, 255, 0.14);
+            color: white;
+            border: 1px solid rgba(255,255,255,.45);
+            padding: 8px 14px;
+            border-radius: 8px;
+            text-decoration: none;
+            font-size: 13px;
+            font-weight: 700;
+        }
+        .logout-btn:hover { background-color: rgba(255,255,255,.24); }
+        .container { max-width: 1450px; margin: 0 auto; padding: 22px 16px; }
+        .controls, .alert-box, .chart-container, .table-container, .summary-card {
+            background: var(--card);
+            border: 1px solid var(--line);
+            box-shadow: var(--shadow);
+            border-radius: 12px;
+        }
+        .controls {
+            padding: 16px;
+            margin-bottom: 16px;
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+        .controls label { font-weight: 700; font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing:.35px; }
+        .controls select {
+            padding: 8px 11px;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            background: #f8fbff;
+            font-family: 'Space Grotesk', sans-serif;
+        }
+        .alert-box {
+            background: #fff5f5;
+            border-left: 5px solid var(--crit);
+            padding: 16px;
+            margin-bottom: 16px;
+        }
+        .alert-title { font-weight: 700; color: #991b1b; margin-bottom: 5px; }
+        .alert-count { font-size: 14px; color: #374151; }
+        .chart-container, .table-container { padding: 18px; margin-bottom: 18px; }
+        .chart-container h2, .table-container h2 { color: #22324b; margin-bottom: 12px; font-size: 18px; }
+        .table-container { overflow-x: auto; }
+        table { width: 100%; border-collapse: collapse; }
+        th {
+            background-color: #f7faff;
+            color: #52657c;
+            padding: 11px;
+            text-align: left;
+            border-bottom: 1px solid var(--line);
+            font-weight: 700;
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: .4px;
+        }
+        td { padding: 11px; border-bottom: 1px solid #ebf1f7; font-size: 13px; }
+        tr:hover { background-color: #f8fbff; }
+        tr.critical td { background-color: #fff2f2; }
+        .severity-badge {
+            display: inline-block;
+            padding: 4px 9px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 700;
+            background-color: #fee2e2;
+            color: #991b1b;
+        }
+        .severity-badge.warning { background-color: #fef3c7; color: #92400e; }
+        .agent-link { color: #1d4ed8; text-decoration: none; font-weight: 700; }
+        .agent-link:hover { text-decoration: underline; }
+        .no-data { text-align: center; color: #7c8da2; padding: 40px 20px; }
+        .summary-cards {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 12px;
+            margin-bottom: 18px;
+        }
+        .summary-card {
+            padding: 16px;
+            border-left: 4px solid var(--crit);
+            text-align: center;
+        }
+        .summary-card h3 { color: #6b7280; font-size: 11px; text-transform: uppercase; margin-bottom: 8px; letter-spacing: .35px; }
+        .summary-card .value { font-size: 30px; font-weight: 700; color: var(--crit); }
+        @media (max-width: 840px) {
+            .header { padding: 14px 16px; flex-direction: column; align-items: flex-start; gap: 10px; }
+            .container { padding: 14px 10px; }
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <h1>🚨 {{ title }}</h1>
+            <div class="breadcrumb">
+                <a href="{% url 'dashboard' %}">Dashboard</a> > Issue Analysis
+            </div>
+        </div>
+        <div class="user-info">
+            <span>{{ user.username }}</span>
+            <a href="{% url 'logout' %}" class="logout-btn">Logout</a>
+        </div>
+    </div>
+
+    <div class="container">
+        <!-- Controls -->
+        <div class="controls">
+            <label>Time Range:</label>
+            <select onchange="updateUrl('hours', this.value)">
+                {% for opt in time_options %}
+                    <option value="{{ opt }}" {% if opt == hours %}selected{% endif %}>
+                        {% if opt == 1 %}Last Hour{% elif opt == 6 %}Last 6 Hours{% elif opt == 24 %}Last 24 Hours{% elif opt == 168 %}Last 7 Days{% endif %}
+                    </option>
+                {% endfor %}
+            </select>
+
+            <label style="margin-left: 20px;">Agent:</label>
+            <select onchange="updateUrl('agent', this.value)">
+                <option value="">All Agents</option>
+                {% for agent in agents %}
+                    <option value="{{ agent }}" {% if agent == selected_agent %}selected{% endif %}>{{ agent }}</option>
+                {% endfor %}
+            </select>
+
+            <a href="{% url 'dashboard' %}" style="margin-left: 30px; color: #667eea; text-decoration: none; font-weight: 600;">← Back to Dashboard</a>
+        </div>
+
+        <!-- Alert -->
+        <div class="alert-box">
+            <div class="alert-title">⚠️ {{ issue_type|title }}</div>
+            <div class="alert-count">Found <strong>{{ problematic_metrics.count }}</strong> critical events in the selected time range</div>
+        </div>
+
+        <!-- Summary Cards -->
+        {% if problematic_metrics %}
+        <div class="summary-cards">
+            <div class="summary-card">
+                <h3>Total Events</h3>
+                <div class="value">{{ problematic_metrics.count }}</div>
+            </div>
+            <div class="summary-card">
+                <h3>Peak Value</h3>
+                <div class="value">
+                    {% if issue_type == 'high_cpu' %}
+                        {% if problematic_metrics.0.db_cpu %}{{ problematic_metrics.0.db_cpu|floatformat:1 }}%{% endif %}
+                    {% elif issue_type == 'high_sessions' %}
+                        {% if problematic_metrics.0.active_sessions %}{{ problematic_metrics.0.active_sessions }}{% endif %}
+                    {% elif issue_type == 'high_memory' %}
+                        {% if problematic_metrics.0.host_memory %}{{ problematic_metrics.0.host_memory|floatformat:1 }}%{% endif %}
+                    {% elif issue_type == 'high_reads' %}
+                        {% if problematic_metrics.0.logical_reads %}{{ problematic_metrics.0.logical_reads|floatformat:0 }}{% endif %}
+                    {% endif %}
+                </div>
+            </div>
+            <div class="summary-card">
+                <h3>Unique Agents</h3>
+                <div class="value">{{ problematic_metrics|dictsort:"agent_name"|length }}</div>
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- Timeline Chart -->
+        {% if chart_data %}
+        <div class="chart-container">
+            <h2>Timeline of Critical Events</h2>
+            <canvas id="timelineChart" style="max-height: 300px;"></canvas>
+        </div>
+        {% endif %}
+
+        {% if top_wait_events %}
+        <div class="table-container" style="margin-bottom: 30px;">
+            <h2>Top Wait Events (Click for SQL IDs)</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Wait Event</th>
+                        <th>Total Waiting Sessions</th>
+                        <th>Unique SQL IDs</th>
+                        <th>Drill-down</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for w in top_wait_events %}
+                    <tr>
+                        <td>{{ w.event }}</td>
+                        <td>{{ w.total_sessions }}</td>
+                        <td>{{ w.unique_sql }}</td>
+                        <td>
+                            <a class="agent-link" href="{% url 'root_cause_detail' %}?issue_type=wait_event&event={{ w.event|urlencode }}{% if selected_agent %}&agent={{ selected_agent|urlencode }}{% endif %}">
+                                View SQL IDs
+                            </a>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+
+        <!-- Detailed Table -->
+        {% if problematic_metrics %}
+        <div class="table-container">
+            <h2>Detailed Events</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Timestamp</th>
+                        <th>Agent</th>
+                        {% if issue_type == 'high_cpu' %}
+                            <th>DB CPU (%)</th>
+                            <th>Host CPU (%)</th>
+                        {% elif issue_type == 'high_sessions' %}
+                            <th>Active Sessions</th>
+                            <th>DB CPU (%)</th>
+                        {% elif issue_type == 'high_memory' %}
+                            <th>Host Memory (%)</th>
+                            <th>Host CPU (%)</th>
+                        {% else %}
+                            <th>DB CPU (%)</th>
+                            <th>Sessions</th>
+                            <th>Memory (%)</th>
+                        {% endif %}
+                        <th>Severity</th>
+                        <th>Root Cause</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for metric in problematic_metrics %}
+                    <tr {% if metric.db_cpu > 90 or metric.active_sessions > 200 %}class="critical"{% endif %}>
+                        <td>{{ metric.timestamp|date:"Y-m-d H:i:s" }}</td>
+                        <td><a href="{% url 'agent_detail' metric.agent_name %}" class="agent-link">{{ metric.agent_name }}</a></td>
+                        {% if issue_type == 'high_cpu' %}
+                            <td><strong>{{ metric.db_cpu|floatformat:1 }}%</strong></td>
+                            <td>{{ metric.host_cpu|floatformat:1 }}%</td>
+                        {% elif issue_type == 'high_sessions' %}
+                            <td><strong>{{ metric.active_sessions }}</strong></td>
+                            <td>{{ metric.db_cpu|floatformat:1 }}%</td>
+                        {% elif issue_type == 'high_memory' %}
+                            <td><strong>{{ metric.host_memory|floatformat:1 }}%</strong></td>
+                            <td>{{ metric.host_cpu|floatformat:1 }}%</td>
+                        {% else %}
+                            <td>{{ metric.db_cpu|floatformat:1 }}%</td>
+                            <td>{{ metric.active_sessions }}</td>
+                            <td>{{ metric.host_memory|floatformat:1 }}%</td>
+                        {% endif %}
+                        <td>
+                            {% if metric.db_cpu > 90 or metric.active_sessions > 200 or metric.host_memory > 85 %}
+                                <span class="severity-badge">Critical</span>
+                            {% elif metric.db_cpu > 70 or metric.active_sessions > 100 or metric.host_memory > 70 %}
+                                <span class="severity-badge warning">Warning</span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            <a class="agent-link" href="{% url 'root_cause_detail' %}?issue_type={{ issue_type }}&agent={{ metric.agent_name|urlencode }}&at={{ metric.timestamp|date:'c'|urlencode }}">
+                                Analyze SQL
+                            </a>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="no-data">
+            <h3>No Data Found</h3>
+            <p>No critical events detected in the selected time range.</p>
+        </div>
+        {% endif %}
+    </div>
+
+    <script>
+        const chartData = {{ chart_data|safe }};
+
+        if (chartData && chartData.timestamps && chartData.values) {
+            new Chart(document.getElementById('timelineChart'), {
+                type: 'line',
+                data: {
+                    labels: chartData.timestamps,
+                    datasets: [{
+                        label: 'Event Value',
+                        data: chartData.values,
+                        borderColor: '#d32f2f',
+                        backgroundColor: 'rgba(211, 47, 47, 0.1)',
+                        fill: true,
+                        tension: 0.3,
+                        pointRadius: 4,
+                        pointBackgroundColor: '#d32f2f',
+                        pointBorderColor: '#ffffff',
+                        pointBorderWidth: 2
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    plugins: {
+                        legend: { display: true },
+                        filler: { propagate: true }
+                    },
+                    scales: {
+                        y: { beginAtZero: true }
+                    }
+                }
+            });
+        }
+
+        function updateUrl(param, value) {
+            const params = new URLSearchParams(window.location.search);
+            params.set(param, value);
+            window.location.href = '?' + params.toString();
+        }
+    </script>
+</body>
+</html>

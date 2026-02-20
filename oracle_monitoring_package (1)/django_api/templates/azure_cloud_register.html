@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Azure Cloud Registration</title>
+    <style>
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, sans-serif; background: #f4f7fb; color: #1f2937; }
+        .header { background: #0f4c75; color: #fff; padding: 16px 20px; display:flex; justify-content:space-between; align-items:center; }
+        .header a { color:#fff; text-decoration:none; font-weight:700; border:1px solid rgba(255,255,255,.4); padding:6px 10px; border-radius:8px; }
+        .container { max-width: 1200px; margin: 18px auto; padding: 0 14px 22px; }
+        .card { background:#fff; border:1px solid #d8e2ef; border-radius:10px; padding:14px; margin-bottom:12px; }
+        .grid { display:grid; gap:10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+        label { display:block; font-size:11px; color:#64748b; text-transform:uppercase; font-weight:700; margin-bottom:4px; }
+        input, select, textarea, button { width:100%; box-sizing:border-box; border:1px solid #cbd5e1; border-radius:8px; padding:8px 10px; font-size:12px; }
+        button { width:auto; background:#0f4c75; color:#fff; border:0; font-weight:700; cursor:pointer; }
+        .msg { padding:10px; border-radius:8px; font-size:12px; margin-bottom:10px; }
+        .ok { background:#ecfdf5; color:#166534; border:1px solid #bbf7d0; }
+        .err { background:#fff1f2; color:#991b1b; border:1px solid #fecdd3; }
+        table { width:100%; border-collapse:collapse; min-width:760px; }
+        th, td { padding:9px; border-bottom:1px solid #e2e8f0; text-align:left; font-size:12px; }
+        th { background:#f8fafc; color:#475569; text-transform:uppercase; font-size:11px; letter-spacing:.3px; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div><strong>ActMon - Azure Cloud Registration</strong></div>
+        <div>
+            <a href="{% url 'azure_cloud_inventory' %}" style="margin-right:8px;">Azure Inventory</a>
+            <a href="{% url 'azure_cloud_cost_dashboard' %}" style="margin-right:8px;">Azure Cost</a>
+            <a href="{% url 'dashboard' %}">Back Dashboard</a>
+        </div>
+    </div>
+    <div class="container">
+        {% if message %}<div class="msg ok">{{ message }}</div>{% endif %}
+        {% if error %}<div class="msg err">{{ error }}</div>{% endif %}
+
+        <div class="card">
+            <h2 style="margin:0 0 10px; color:#0f4c75;">Required for Azure Registration</h2>
+            <ul style="margin:0; padding-left:18px;">
+                {% for i in required_items %}
+                <li style="margin:6px 0; font-size:13px;">{{ i }}</li>
+                {% endfor %}
+            </ul>
+            <div style="margin-top:8px; font-size:12px; color:#64748b;">
+                Recommended auth model: Service Principal with Reader/Billing Reader permissions.
+            </div>
+        </div>
+
+        <div class="card">
+            <h2 style="margin:0 0 10px; color:#0f4c75;">1) Register Azure Account</h2>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="register_account">
+                <div class="grid">
+                    <div><label>Account Name</label><input name="account_name" required></div>
+                    <div><label>Default Region (Optional)</label><input name="region" placeholder="centralindia"></div>
+                    <div><label>Environment</label><select name="environment"><option>Production</option><option>UAT</option><option selected>Development</option></select></div>
+                    <div><label>Auth Mode</label><input name="auth_mode" value="Service Principal"></div>
+                    <div><label>Tenant ID</label><input name="azure_tenant_id" required></div>
+                    <div><label>Subscription ID</label><input name="azure_subscription_id" required></div>
+                    <div><label>Client ID</label><input name="azure_client_id" required></div>
+                    <div><label>Client Secret</label><input name="azure_client_secret" type="password" required></div>
+                </div>
+                <div style="margin-top:10px;">
+                    <label style="text-transform:none; font-size:12px;">
+                        <input type="checkbox" name="auto_discover_azure" value="1" checked style="width:auto;"> Auto-discover Azure resources after save
+                    </label>
+                </div>
+                <div style="margin-top:10px;">
+                    <label>Notes</label>
+                    <textarea name="notes" rows="2"></textarea>
+                </div>
+                <div style="margin-top:10px;"><button type="submit">Register Azure Account</button></div>
+            </form>
+        </div>
+
+        <div class="card">
+            <h2 style="margin:0 0 10px; color:#0f4c75;">2) Sync Existing Azure Account</h2>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="sync_account">
+                <div class="grid">
+                    <div>
+                        <label>Cloud Account</label>
+                        <select name="cloud_account_id" required>
+                            <option value="">Select account</option>
+                            {% for a in accounts %}
+                            <option value="{{ a.id }}">{{ a.account_name }} ({{ a.region|default:"-" }})</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                </div>
+                <div style="margin-top:10px;"><button type="submit">Run Azure Discovery</button></div>
+            </form>
+        </div>
+
+        <div class="card">
+            <h2 style="margin:0 0 10px; color:#0f4c75;">3) Update Existing Azure Credentials</h2>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="update_account_credentials">
+                <div class="grid">
+                    <div>
+                        <label>Cloud Account</label>
+                        <select name="cloud_account_id" required>
+                            <option value="">Select account</option>
+                            {% for a in accounts %}
+                            <option value="{{ a.id }}">{{ a.account_name }} ({{ a.region|default:"-" }})</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div><label>Account Name (optional update)</label><input name="account_name"></div>
+                    <div><label>Default Region (Optional)</label><input name="region"></div>
+                    <div><label>Environment</label><select name="environment"><option>Production</option><option>UAT</option><option selected>Development</option></select></div>
+                    <div><label>Auth Mode</label><input name="auth_mode" value="Service Principal"></div>
+                    <div><label>Tenant ID</label><input name="azure_tenant_id"></div>
+                    <div><label>Subscription ID</label><input name="azure_subscription_id"></div>
+                    <div><label>Client ID</label><input name="azure_client_id"></div>
+                    <div><label>Client Secret</label><input name="azure_client_secret" type="password"></div>
+                    <div><label>Status</label><select name="is_active"><option value="1" selected>Active</option><option value="0">Inactive</option></select></div>
+                </div>
+                <div style="margin-top:10px;">
+                    <label style="text-transform:none; font-size:12px;">
+                        <input type="checkbox" name="auto_discover_azure" value="1" checked style="width:auto;"> Save and auto-discover now
+                    </label>
+                </div>
+                <div style="margin-top:10px;">
+                    <label>Notes</label>
+                    <textarea name="notes" rows="2"></textarea>
+                </div>
+                <div style="margin-top:10px;"><button type="submit">Update Credentials</button></div>
+            </form>
+        </div>
+
+        <div class="card" style="border-left:4px solid #dc2626;">
+            <h2 style="margin:0 0 10px; color:#991b1b;">0) Delete Existing Azure Account Records</h2>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="delete_account">
+                <div class="grid">
+                    <div>
+                        <label>Cloud Account</label>
+                        <select name="cloud_account_id" required>
+                            <option value="">Select account</option>
+                            {% for a in accounts %}
+                            <option value="{{ a.id }}">{{ a.account_name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label>Type DELETE to Confirm</label>
+                        <input name="confirm_text" placeholder="DELETE" required>
+                    </div>
+                </div>
+                <div style="margin-top:10px;"><button type="submit" style="background:#dc2626;">Delete Account Records</button></div>
+            </form>
+        </div>
+
+        <div class="card">
+            <h2 style="margin:0 0 8px; color:#0f4c75;">Registered Azure Accounts</h2>
+            <table>
+                <thead><tr><th>Account</th><th>Subscription</th><th>Region</th><th>Environment</th><th>Status</th></tr></thead>
+                <tbody>
+                    {% for a in accounts %}
+                    <tr>
+                        <td>{{ a.account_name }}</td>
+                        <td>{{ a.azure_subscription_id|default:a.tenant_identifier|default:"-" }}</td>
+                        <td>{{ a.region|default:"-" }}</td>
+                        <td>{{ a.environment }}</td>
+                        <td>{% if a.is_active %}Active{% else %}Inactive{% endif %}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="5">No Azure accounts registered yet.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</body>
+</html>

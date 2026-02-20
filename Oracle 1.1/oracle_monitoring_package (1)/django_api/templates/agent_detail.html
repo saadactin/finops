@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ agent_name }} - ActMon Oracle Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@500&display=swap');
+        :root {
+            --bg: #f0f5fb;
+            --bg-soft: #f7fbff;
+            --card: #ffffff;
+            --line: #d8e4f0;
+            --text: #13263b;
+            --muted: #61748d;
+            --brand: #0f486d;
+            --brand-2: #0e8b86;
+            --ok: #0e9f58;
+            --warn: #c78206;
+            --bad: #d33c34;
+            --shadow: 0 10px 24px rgba(18, 45, 74, .09);
+        }
+        body {
+            margin: 0;
+            font-family: 'Space Grotesk', sans-serif;
+            background:
+                radial-gradient(circle at 12% 8%, #d8eaf8 0, transparent 35%),
+                radial-gradient(circle at 86% 20%, #d7f4ef 0, transparent 34%),
+                var(--bg);
+            color: var(--text);
+        }
+        body.dark {
+            --bg: #0b1220;
+            --bg-soft: #0f1b2d;
+            --card: #121d33;
+            --line: #243a57;
+            --text: #d9e7fd;
+            --muted: #96acc8;
+            --brand: #2a7baa;
+            --brand-2: #1ca89d;
+            --shadow: 0 14px 28px rgba(0,0,0,.35);
+        }
+        .header {
+            background: linear-gradient(120deg, var(--brand), var(--brand-2));
+            color: #fff;
+            padding: 18px 24px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            box-shadow: var(--shadow);
+        }
+        .header a {
+            color: #fff;
+            text-decoration: none;
+            border: 1px solid rgba(255,255,255,.4);
+            padding: 7px 11px;
+            border-radius: 8px;
+            font-weight: 700;
+            transition: all .2s ease;
+        }
+        .header a:hover { background: rgba(255,255,255,.14); transform: translateY(-1px); }
+        .container { max-width: 1600px; margin: 20px auto; padding: 0 16px 24px; }
+        .controls, .card {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            box-shadow: var(--shadow);
+            padding: 14px;
+            margin-bottom: 14px;
+            overflow-x: auto;
+            animation: fadeUp .24s ease;
+        }
+        @keyframes fadeUp { from {opacity:.84; transform:translateY(4px);} to {opacity:1; transform:translateY(0);} }
+        .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+        .controls select {
+            padding: 8px 10px;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            background: var(--bg-soft);
+            color: var(--text);
+            font-family: 'Space Grotesk', sans-serif;
+        }
+        .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+        .info {
+            background: color-mix(in srgb, var(--bg-soft) 82%, #ffffff);
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            padding: 10px;
+        }
+        .k { font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing:.42px; }
+        .v { margin-top: 4px; font-size: 22px; font-weight: 700; color: var(--brand); line-height: 1.1; }
+        .section-title { margin: 0 0 10px; font-size: 17px; color: var(--brand); }
+        table { width: 100%; border-collapse: collapse; min-width: 760px; }
+        th, td { padding: 10px 9px; border-bottom: 1px solid var(--line); text-align: left; font-size: 12px; }
+        th {
+            background: color-mix(in srgb, var(--card) 65%, #d7ecfb);
+            color: var(--muted);
+            text-transform: uppercase;
+            letter-spacing: .4px;
+            font-size: 11px;
+        }
+        tr:hover { background: color-mix(in srgb, var(--bg-soft) 80%, #fff); }
+        .charts { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); }
+        .hint { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+        .badge { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+        .good { background: #dcfce7; color: #166534; }
+        .warn { background: #fef9c3; color: #854d0e; }
+        .bad { background: #fee2e2; color: #991b1b; }
+        .chip { display:inline-block; margin-left:8px; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700; vertical-align:middle; }
+        .chip.healthy { background:#dcfce7; color:#166534; }
+        .chip.warning { background:#fef3c7; color:#92400e; }
+        .chip.critical { background:#fee2e2; color:#991b1b; }
+        .improve-list { margin:0; padding-left:18px; }
+        .improve-list li { margin-bottom:6px; font-size:13px; color: var(--text); }
+        .ai-kpi { display:grid; gap:10px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); margin-bottom:10px; }
+        .ai-tile { background: color-mix(in srgb, var(--bg-soft) 82%, #fff); border:1px solid var(--line); border-radius:8px; padding:10px; }
+        .ai-tile .label { font-size:11px; text-transform:uppercase; color:var(--muted); letter-spacing:.4px; }
+        .ai-tile .value { margin-top:4px; font-size:20px; font-weight:700; color: var(--brand); }
+        .prio { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; }
+        .prio.Critical { background:#fee2e2; color:#991b1b; }
+        .prio.Warning { background:#fef3c7; color:#92400e; }
+        .prio.Info { background:#dbeafe; color:#1e3a8a; }
+        .sqlfocus-badge { display:inline-block; padding:2px 7px; border-radius:999px; font-size:11px; font-weight:700; }
+        .sqlfocus-badge.Critical { background:#fee2e2; color:#991b1b; }
+        .sqlfocus-badge.Warning { background:#fef3c7; color:#92400e; }
+        .sqlfocus-badge.Info { background:#dbeafe; color:#1e3a8a; }
+        .offline-duration, code, pre { font-family: 'JetBrains Mono', monospace; }
+        @media (max-width: 860px) {
+            .header { padding: 14px 14px; flex-direction: column; align-items: flex-start; gap: 10px; }
+            .container { padding: 0 10px 18px; }
+            .charts { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <h2 style="margin:0;">ActMon Oracle Dashboard - {{ agent_name }}</h2>
+            <div style="font-size:12px;opacity:.85;">Drill-down enabled: click chart points to open exact time-window data + SQL IDs</div>
+        </div>
+        <div>
+            <a href="{% url 'dashboard' %}">Back</a>
+            <a href="#" onclick="toggleTheme();return false;" style="margin-left:8px;">Theme</a>
+            <a href="{% url 'logout' %}" style="margin-left:8px;">Logout</a>
+        </div>
+    </div>
+
+    <div class="container">
+        {% if snapshot_range_fallback %}
+        <div class="card" style="border-left:4px solid #f59e0b;">
+            No Oracle snapshot found in selected time range. Showing latest available snapshot instead.
+        </div>
+        {% endif %}
+
+        <div class="controls">
+            <label>Time Range</label>
+            <select onchange="window.location.href='?hours=' + this.value">
+                {% for opt in time_options %}
+                <option value="{{ opt }}" {% if opt == hours %}selected{% endif %}>
+                    {% if opt == 1 %}Last Hour{% elif opt == 6 %}Last 6 Hours{% elif opt == 24 %}Last 24 Hours{% elif opt == 168 %}Last 7 Days{% endif %}
+                </option>
+                {% endfor %}
+            </select>
+            <span style="font-size:12px;color:#64748b;">Records: {{ total_records }}</span>
+            <a href="{% url 'export_agent_csv' agent_name %}?hours={{ hours }}" style="margin-left:auto;">Export CSV</a>
+            <a href="{% url 'generate_rca_report' agent_name %}?hours={{ hours }}" style="margin-left:8px;">Generate ActMon RCA Report</a>
+            <a href="{% url 'export_agent_pdf' agent_name %}" style="margin-left:8px;">Export PDF</a>
+        </div>
+
+        <div class="card">
+            <h3 class="section-title">1) Database Overview</h3>
+            <span class="chip {{ section_status.db_overview }}">{{ section_status.db_overview|upper }}</span>
+            <div class="grid">
+                <div class="info"><div class="k">Database Name</div><div class="v">{{ latest_oracle_snapshot.db_overview.database_name|default:"-" }}</div></div>
+                <div class="info"><div class="k">DB Unique Name</div><div class="v">{{ latest_oracle_snapshot.db_overview.db_unique_name|default:"-" }}</div></div>
+                <div class="info"><div class="k">Instance Name</div><div class="v">{{ latest_oracle_snapshot.db_overview.instance_name|default:"-" }}</div></div>
+                <div class="info"><div class="k">Hostname</div><div class="v">{{ latest_oracle_snapshot.db_overview.hostname|default:"-" }}</div></div>
+                <div class="info"><div class="k">Version</div><div class="v">{{ latest_oracle_snapshot.db_overview.version|default:"-" }}</div></div>
+                <div class="info"><div class="k">Open Mode</div><div class="v">{{ latest_oracle_snapshot.db_overview.open_mode|default:"-" }}</div></div>
+                <div class="info"><div class="k">Log Mode</div><div class="v">{{ latest_oracle_snapshot.db_overview.log_mode|default:"-" }}</div></div>
+                <div class="info"><div class="k">DB Role</div><div class="v">{{ latest_oracle_snapshot.db_overview.database_role|default:"-" }}</div></div>
+                <div class="info"><div class="k">Uptime</div><div class="v">{{ latest_oracle_snapshot.db_overview.uptime|default:"-" }}</div></div>
+                <div class="info"><div class="k">Last Startup</div><div class="v">{{ latest_oracle_snapshot.db_overview.last_startup_time|default:"-" }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 class="section-title">2) Resource Utilization</h3>
+            <span class="chip {{ section_status.resource }}">{{ section_status.resource|upper }}</span>
+            {% if db_cpu_zero_points and db_cpu_zero_points > 0 %}
+            <div style="font-size:12px;color:#92400e;margin-bottom:8px;">
+                Note: {{ db_cpu_zero_points }} historical DB CPU points were zero from older sampling logic; charts use smoothed values until fresh samples replace them.
+            </div>
+            {% endif %}
+            <div class="grid">
+                <div class="info"><div class="k">Host CPU %</div><div class="v">{{ latest_oracle_snapshot.resource_utilization.host_cpu_usage_pct|default_if_none:0|floatformat:2 }}</div></div>
+                <div class="info"><div class="k">DB CPU / Sec</div><div class="v">{{ latest_oracle_snapshot.resource_utilization.db_cpu_per_sec|default_if_none:0|floatformat:2 }}</div></div>
+                <div class="info"><div class="k">SGA (Bytes)</div><div class="v">{{ latest_oracle_snapshot.resource_utilization.sga_bytes|default_if_none:0|floatformat:0 }}</div></div>
+                <div class="info"><div class="k">PGA (Bytes)</div><div class="v">{{ latest_oracle_snapshot.resource_utilization.pga_bytes|default_if_none:0|floatformat:0 }}</div></div>
+                <div class="info"><div class="k">Buffer Cache Hit %</div><div class="v">{{ latest_oracle_snapshot.resource_utilization.buffer_cache_hit_ratio|default_if_none:0|floatformat:2 }}</div></div>
+                <div class="info"><div class="k">Health Score</div><div class="v">{{ latest_oracle_snapshot.health_score|default_if_none:0|floatformat:1 }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 class="section-title">3) Session Activity Monitoring</h3>
+            <span class="chip {{ section_status.session }}">{{ section_status.session|upper }}</span>
+            <div class="grid">
+                <div class="info"><div class="k">Total Sessions</div><div class="v">{{ latest_oracle_snapshot.session_activity.total_sessions|default_if_none:0 }}</div></div>
+                <div class="info"><div class="k">Active Sessions</div><div class="v">{{ latest_oracle_snapshot.session_activity.active_sessions|default_if_none:0 }}</div></div>
+                <div class="info"><div class="k">Inactive Sessions</div><div class="v">{{ latest_oracle_snapshot.session_activity.inactive_sessions|default_if_none:0 }}</div></div>
+                <div class="info"><div class="k">Blocked Sessions</div><div class="v">{{ latest_oracle_snapshot.session_activity.blocked_sessions|default_if_none:0 }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="hint">Click any point/bar to open exact time-window drill-down (shows only that period)</div>
+            <div class="charts">
+                <div><canvas id="dbCpuChart"></canvas></div>
+                <div><canvas id="sessionsChart"></canvas></div>
+                <div><canvas id="ioReadsChart"></canvas></div>
+                <div><canvas id="healthScoreChart"></canvas></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 class="section-title">4) SQL Performance</h3>
+            <span class="chip {{ section_status.sql }}">{{ section_status.sql|upper }}</span>
+            <table>
+                <thead>
+                    <tr>
+                        <th>SQL ID</th><th>Schema</th><th>Module</th><th>CPU Delta</th><th>Elapsed Delta</th><th>Buffer Gets</th><th>Disk Reads</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for s in top_sql %}
+                    <tr>
+                        <td><a href="{% url 'sql_detail' s.sql_id %}?agent={{ agent_name|urlencode }}">{{ s.sql_id }}</a></td>
+                        <td>{{ s.parsing_schema_name|default:"-" }}</td>
+                        <td>{{ s.module|default:"-" }}</td>
+                        <td>{{ s.cpu_time_delta }}</td>
+                        <td>{{ s.elapsed_time_delta }}</td>
+                        <td>{{ s.buffer_gets_delta }}</td>
+                        <td>{{ s.disk_reads_delta }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="7">No SQL performance rows in selected period.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 class="section-title">5) Tablespace & Storage</h3>
+            <span class="chip {{ section_status.tablespace }}">{{ section_status.tablespace|upper }}</span>
+            <table>
+                <thead><tr><th>Tablespace</th><th>Used %</th><th>Total MB</th><th>Used MB</th></tr></thead>
+                <tbody>
+                    {% for ts in latest_oracle_snapshot.tablespace_storage.tablespaces %}
+                    <tr>
+                        <td>{{ ts.tablespace_name }}</td>
+                        <td>{{ ts.used_percent|floatformat:2 }}</td>
+                        <td>{{ ts.tablespace_size_mb|floatformat:2 }}</td>
+                        <td>{{ ts.used_space_mb|floatformat:2 }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="4">No tablespace data available.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 class="section-title">6) Data Guard</h3>
+            <span class="chip {{ section_status.dataguard }}">{{ section_status.dataguard|upper }}</span>
+            <div class="grid">
+                <div class="info"><div class="k">Role</div><div class="v">{{ latest_oracle_snapshot.dataguard.role|default:"-" }}</div></div>
+                <div class="info"><div class="k">Transport Lag</div><div class="v">{{ latest_oracle_snapshot.dataguard.transport_lag|default:"-" }}</div></div>
+                <div class="info"><div class="k">Apply Lag</div><div class="v">{{ latest_oracle_snapshot.dataguard.apply_lag|default:"-" }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 class="section-title">7) Locks & Contention</h3>
+            <span class="chip {{ section_status.locks }}">{{ section_status.locks|upper }}</span>
+            <div class="grid">
+                <div class="info"><div class="k">Blocking Locks</div><div class="v">{{ latest_oracle_snapshot.locks_contention.blocking_locks|default_if_none:0 }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 class="section-title">8) Background Process Monitoring</h3>
+            <span class="chip {{ section_status.background }}">{{ section_status.background|upper }}</span>
+            <table>
+                <thead><tr><th>Process</th><th>Running Count</th><th>Status</th></tr></thead>
+                <tbody>
+                    {% for p in latest_oracle_snapshot.background_process.processes %}
+                    <tr>
+                        <td>{{ p.name }}</td>
+                        <td>{{ p.running_count }}</td>
+                        <td>{% if p.running_count|default:0 > 0 %}<span class="badge good">RUNNING</span>{% else %}<span class="badge bad">NOT RUNNING</span>{% endif %}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="3">No background process data available.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 class="section-title">9) Redo & Archive Monitoring</h3>
+            <span class="chip {{ section_status.redo }}">{{ section_status.redo|upper }}</span>
+            <div class="grid">
+                <div class="info"><div class="k">Redo Size Total</div><div class="v">{{ latest_oracle_snapshot.redo_archive.redo_size_total|default_if_none:0|floatformat:0 }}</div></div>
+                <div class="info"><div class="k">FRA Usage %</div><div class="v">{{ latest_oracle_snapshot.redo_archive.fra_usage_pct|default_if_none:0|floatformat:2 }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 class="section-title">10) Backup & RMAN Monitoring</h3>
+            <span class="chip {{ section_status.backup }}">{{ section_status.backup|upper }}</span>
+            <div class="grid">
+                <div class="info"><div class="k">Last Backup Status</div><div class="v">{{ latest_oracle_snapshot.backup_rman.last_backup_status|default:"-" }}</div></div>
+                <div class="info"><div class="k">Last Backup Start</div><div class="v">{{ latest_oracle_snapshot.backup_rman.last_backup_start|default:"-" }}</div></div>
+                <div class="info"><div class="k">Last Backup End</div><div class="v">{{ latest_oracle_snapshot.backup_rman.last_backup_end|default:"-" }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 class="section-title">11) Security Monitoring</h3>
+            <span class="chip {{ section_status.security }}">{{ section_status.security|upper }}</span>
+            <div class="grid">
+                <div class="info"><div class="k">Failed Login Attempts (24h)</div><div class="v">{{ latest_oracle_snapshot.security.failed_login_24h|default_if_none:0 }}</div></div>
+                <div class="info"><div class="k">Locked Accounts</div><div class="v">{{ latest_oracle_snapshot.security.locked_accounts|default_if_none:0 }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 class="section-title">12) Alerts & Incidents</h3>
+            <span class="chip {{ section_status.alerts }}">{{ section_status.alerts|upper }}</span>
+            <table>
+                <thead><tr><th>Recent Alert Message (24h)</th></tr></thead>
+                <tbody>
+                    {% for msg in latest_oracle_snapshot.alerts.recent_alerts %}
+                    <tr><td>{{ msg }}</td></tr>
+                    {% empty %}
+                    <tr><td>No ORA/diagnostic alerts collected.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 class="section-title">13) AI/Prediction (Capacity Outlook)</h3>
+            <div class="ai-kpi">
+                <div class="ai-tile">
+                    <div class="label">Prediction Confidence</div>
+                    <div class="value">{{ ai_data.confidence }}%</div>
+                </div>
+                <div class="ai-tile">
+                    <div class="label">Current DB CPU</div>
+                    <div class="value">{{ ai_data.cpu_current|floatformat:1 }}%</div>
+                </div>
+                <div class="ai-tile">
+                    <div class="label">Current Host CPU</div>
+                    <div class="value">{{ ai_data.host_cpu_current|floatformat:1 }}%</div>
+                </div>
+                <div class="ai-tile">
+                    <div class="label">Current Active Sessions</div>
+                    <div class="value">{{ ai_data.session_current|floatformat:0 }}</div>
+                </div>
+                <div class="ai-tile">
+                    <div class="label">CPU 80% Breach ETA</div>
+                    <div class="value">{% if ai_data.cpu_warn_days != None %}{{ ai_data.cpu_warn_days }} day(s){% else %}No near risk{% endif %}</div>
+                </div>
+                <div class="ai-tile">
+                    <div class="label">CPU 95% Breach ETA</div>
+                    <div class="value">{% if ai_data.cpu_crit_days != None %}{{ ai_data.cpu_crit_days }} day(s){% else %}No near risk{% endif %}</div>
+                </div>
+                <div class="ai-tile">
+                    <div class="label">Host CPU 75% Breach ETA</div>
+                    <div class="value">{% if ai_data.host_cpu_warn_days != None %}{{ ai_data.host_cpu_warn_days }} day(s){% else %}No near risk{% endif %}</div>
+                </div>
+                <div class="ai-tile">
+                    <div class="label">Host CPU 90% Breach ETA</div>
+                    <div class="value">{% if ai_data.host_cpu_crit_days != None %}{{ ai_data.host_cpu_crit_days }} day(s){% else %}No near risk{% endif %}</div>
+                </div>
+                <div class="ai-tile">
+                    <div class="label">Session 150 Breach ETA</div>
+                    <div class="value">{% if ai_data.session_warn_days != None %}{{ ai_data.session_warn_days }} day(s){% else %}No near risk{% endif %}</div>
+                </div>
+                <div class="ai-tile">
+                    <div class="label">Session 200 Breach ETA</div>
+                    <div class="value">{% if ai_data.session_crit_days != None %}{{ ai_data.session_crit_days }} day(s){% else %}No near risk{% endif %}</div>
+                </div>
+                <div class="ai-tile">
+                    <div class="label">Anomalies (DB/Host/Sessions)</div>
+                    <div class="value">{{ ai_data.cpu_anomaly_count }}/{{ ai_data.host_cpu_anomaly_count }}/{{ ai_data.session_anomaly_count }}</div>
+                </div>
+            </div>
+            <div class="charts">
+                <div><canvas id="cpuForecastChart"></canvas></div>
+                <div><canvas id="hostCpuForecastChart"></canvas></div>
+                <div><canvas id="sessionForecastChart"></canvas></div>
+            </div>
+            <div style="margin-top:8px;font-size:12px;color:#64748b;">Labels `Day +1 ... Day +7` are forecast days from now. Red points indicate anomaly markers on historical series; dashed lines are 7-day projections.</div>
+            <div style="margin-top:6px;font-size:12px;color:#64748b;">Tip: click any historical point in AI charts to open exact snapshot RCA. Forecast points are projection only.</div>
+            <div style="margin-top:10px;">
+                <strong>How This Helps Capacity Planning</strong>
+                <ul class="improve-list">
+                    {% for rec in ai_data.recommendations %}
+                    <li>{{ rec }}</li>
+                    {% endfor %}
+                </ul>
+            </div>
+            <div style="margin-top:12px;">
+                <strong>Recommended Action Plan</strong>
+                <table style="margin-top:8px;">
+                    <thead>
+                        <tr>
+                            <th>Phase</th>
+                            <th>Owner</th>
+                            <th>Action</th>
+                            <th>Expected Impact</th>
+                            <th>Priority</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for p in ai_data.action_plan %}
+                        <tr>
+                            <td>{{ p.phase }}</td>
+                            <td>{{ p.owner }}</td>
+                            <td>{{ p.action }}</td>
+                            <td>{{ p.impact }}</td>
+                            <td><span class="prio {{ p.priority }}">{{ p.priority }}</span></td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            <div style="margin-top:12px;">
+                <strong>SQL Optimization Focus (AI Assisted)</strong>
+                <div style="font-size:12px;color:#64748b;margin:6px 0 8px;">
+                    Top 3 SQL IDs contribute <strong>{{ ai_sql_summary.top3_cpu_pct|floatformat:1 }}%</strong> of observed SQL CPU delta.
+                    If top 3 are improved by 30%, estimated overall CPU gain is <strong>{{ ai_sql_summary.max_possible_gain_pct|floatformat:1 }}%</strong>.
+                    Top 5 contribute <strong>{{ ai_sql_summary.top5_cpu_pct|floatformat:1 }}%</strong> with potential gain
+                    <strong>{{ ai_sql_summary.max_possible_gain_top5_pct|floatformat:1 }}%</strong>.
+                </div>
+                <table>
+                    <thead>
+                        <tr>
+                            <th>SQL ID</th>
+                            <th>Schema</th>
+                            <th>Module</th>
+                            <th>Risk Profile</th>
+                            <th>CPU Contribution %</th>
+                            <th>Total CPU Delta</th>
+                            <th>Avg CPU / Sample</th>
+                            <th>Top Wait Events</th>
+                            <th>Est. CPU Saved (30%)</th>
+                            <th>Est. Overall Gain %</th>
+                            <th>Confidence</th>
+                            <th>Focus</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    {% for s in ai_sql_focus %}
+                        <tr>
+                            <td><a href="{% url 'sql_detail' s.sql_id %}?agent={{ agent_name|urlencode }}">{{ s.sql_id }}</a></td>
+                            <td>{{ s.schema|default:"-" }}</td>
+                            <td>{{ s.module|default:"-" }}</td>
+                            <td>{{ s.risk_profile }}</td>
+                            <td>{{ s.cpu_pct|floatformat:2 }}%</td>
+                            <td>{{ s.total_cpu|floatformat:0 }}</td>
+                            <td>{{ s.avg_cpu_per_sample|floatformat:0 }}</td>
+                            <td>{{ s.top_wait_events }}</td>
+                            <td>{{ s.est_sql_cpu_saved|floatformat:0 }}</td>
+                            <td>{{ s.est_overall_gain_pct|floatformat:2 }}%</td>
+                            <td>{{ s.analysis_confidence }}%</td>
+                            <td><span class="sqlfocus-badge {{ s.focus_level }}">{{ s.focus_level }}</span></td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="12">No SQL samples available in selected time range for AI SQL prioritization.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            <div style="margin-top:12px;">
+                <strong>Prioritized SQL Fix Queue (Execution Plan)</strong>
+                <table style="margin-top:8px;">
+                    <thead>
+                        <tr>
+                            <th>Rank</th>
+                            <th>SQL ID</th>
+                            <th>Severity</th>
+                            <th>Why Fix Now</th>
+                            <th>First Action</th>
+                            <th>Expected Gain</th>
+                            <th>Watch After Fix</th>
+                            <th>Confidence</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for q in ai_sql_fix_queue %}
+                        <tr>
+                            <td>{{ q.rank }}</td>
+                            <td><a href="{% url 'sql_detail' q.sql_id %}?agent={{ agent_name|urlencode }}">{{ q.sql_id }}</a></td>
+                            <td><span class="sqlfocus-badge {{ q.focus_level }}">{{ q.focus_level }}</span></td>
+                            <td>{{ q.why_now }}</td>
+                            <td>{{ q.first_action }}</td>
+                            <td>{{ q.expected_gain }}</td>
+                            <td>{{ q.watch_after_fix }}</td>
+                            <td>{{ q.confidence }}%</td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="8">No prioritized SQL queue available in selected range.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 class="section-title">14) Configuration & Parameter Monitoring</h3>
+            <span class="chip {{ section_status.config }}">{{ section_status.config|upper }}</span>
+            <table>
+                <thead><tr><th>Parameter</th><th>Value</th></tr></thead>
+                <tbody>
+                    {% for p in latest_oracle_snapshot.configuration.non_default_parameters %}
+                    <tr><td>{{ p.name }}</td><td>{{ p.value }}</td></tr>
+                    {% empty %}
+                    <tr><td colspan="2">No non-default tracked parameters available.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 class="section-title">15) Health Score</h3>
+            {% if latest_oracle_snapshot.health_score >= 80 %}
+            <span class="badge good">Healthy ({{ latest_oracle_snapshot.health_score|floatformat:1 }})</span>
+            {% elif latest_oracle_snapshot.health_score >= 60 %}
+            <span class="badge warn">Warning ({{ latest_oracle_snapshot.health_score|floatformat:1 }})</span>
+            {% else %}
+            <span class="badge bad">Critical ({{ latest_oracle_snapshot.health_score|floatformat:1 }})</span>
+            {% endif %}
+            <div style="margin-top:10px;">
+                <strong>What Can Be Improved</strong>
+                <ul class="improve-list">
+                    {% for item in health_improvements %}
+                    <li>{{ item }}</li>
+                    {% endfor %}
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const chartData = {{ chart_data|safe }};
+        const ioChartData = {{ io_chart_data|safe }};
+        const aiData = {{ ai_data_json|safe }};
+        const agentName = "{{ agent_name|escapejs }}";
+
+        function drillFrom(dataObj, index, metric) {
+            if (!dataObj.timestamps_iso || !dataObj.timestamps_iso[index]) return;
+            const at = dataObj.timestamps_iso[index];
+            const metricId = dataObj.metric_ids && dataObj.metric_ids[index] ? dataObj.metric_ids[index] : '';
+            const url = `/monitor/agent/${encodeURIComponent(agentName)}/drilldown/?metric=${encodeURIComponent(metric)}&at=${encodeURIComponent(at)}&metric_id=${encodeURIComponent(metricId)}&minutes=10`;
+            window.location.href = url;
+        }
+        function drillFromAi(index, metric) {
+            const histLen = (aiData.series_labels || []).length;
+            if (index < 0 || index >= histLen) return; // Ignore forecast points.
+            const at = aiData.series_timestamps_iso && aiData.series_timestamps_iso[index] ? aiData.series_timestamps_iso[index] : null;
+            if (!at) return;
+            const metricId = aiData.series_metric_ids && aiData.series_metric_ids[index] ? aiData.series_metric_ids[index] : '';
+            const url = `/monitor/agent/${encodeURIComponent(agentName)}/drilldown/?metric=${encodeURIComponent(metric)}&at=${encodeURIComponent(at)}&metric_id=${encodeURIComponent(metricId)}&minutes=10`;
+            window.location.href = url;
+        }
+
+        const commonLine = { responsive: true, scales: { y: { beginAtZero: true } } };
+
+        new Chart(document.getElementById('dbCpuChart'), {
+            type: 'line',
+            data: { labels: chartData.timestamps, datasets: [{ label: 'DB CPU %', data: chartData.db_cpu, borderColor: '#0f3d69', backgroundColor: 'rgba(15,61,105,.1)', fill: true, tension: .2 }] },
+            options: { ...commonLine, onClick: (e, el) => { if (el.length) drillFrom(chartData, el[0].index, 'db_cpu'); } }
+        });
+
+        new Chart(document.getElementById('sessionsChart'), {
+            type: 'bar',
+            data: { labels: chartData.timestamps, datasets: [{ label: 'Active Sessions', data: chartData.active_sessions, backgroundColor: '#2a6fdb' }] },
+            options: { ...commonLine, onClick: (e, el) => { if (el.length) drillFrom(chartData, el[0].index, 'active_sessions'); } }
+        });
+
+        new Chart(document.getElementById('ioReadsChart'), {
+            type: 'line',
+            data: {
+                labels: ioChartData.timestamps,
+                datasets: [
+                    { label: 'Physical Reads/Sec', data: ioChartData.physical_reads_per_sec, borderColor: '#16a34a', fill: false, tension: .2 },
+                    { label: 'Physical Writes/Sec', data: ioChartData.physical_writes_per_sec, borderColor: '#f97316', fill: false, tension: .2 },
+                    { label: 'DB Time/Sec', data: ioChartData.db_time_per_sec, borderColor: '#7c3aed', fill: false, tension: .2 },
+                ]
+            },
+            options: { ...commonLine, onClick: (e, el) => { if (el.length) drillFrom(ioChartData, el[0].index, 'logical_reads'); } }
+        });
+
+        new Chart(document.getElementById('healthScoreChart'), {
+            type: 'line',
+            data: { labels: ioChartData.timestamps, datasets: [{ label: 'Health Score', data: ioChartData.health_score, borderColor: '#dc2626', backgroundColor: 'rgba(220,38,38,.1)', fill: true, tension: .2 }] },
+            options: { ...commonLine, onClick: (e, el) => { if (el.length) drillFrom(ioChartData, el[0].index, 'db_cpu'); } }
+        });
+
+        new Chart(document.getElementById('cpuForecastChart'), {
+            type: 'line',
+            data: {
+                labels: aiData.series_labels.concat(aiData.forecast_labels),
+                datasets: [
+                    { label: 'DB CPU Actual', data: aiData.cpu_series.concat(Array(aiData.forecast_labels.length).fill(null)), borderColor: '#0ea5e9', fill: false, tension: .2 },
+                    { label: 'DB CPU Forecast', data: Array(aiData.series_labels.length).fill(null).concat(aiData.cpu_forecast), borderColor: '#ef4444', borderDash: [6,4], fill: false, tension: .2 },
+                    { label: 'CPU Anomaly', data: aiData.cpu_series.map((v,i) => aiData.cpu_anomaly_indexes.includes(i) ? v : null).concat(Array(aiData.forecast_labels.length).fill(null)), borderColor: '#dc2626', backgroundColor: '#dc2626', pointRadius: 4, showLine: false }
+                ]
+            },
+            options: { ...commonLine, onClick: (e, el) => { if (el.length) drillFromAi(el[0].index, 'db_cpu'); } }
+        });
+
+        new Chart(document.getElementById('hostCpuForecastChart'), {
+            type: 'line',
+            data: {
+                labels: aiData.series_labels.concat(aiData.forecast_labels),
+                datasets: [
+                    { label: 'Host CPU Actual', data: aiData.host_cpu_series.concat(Array(aiData.forecast_labels.length).fill(null)), borderColor: '#2563eb', fill: false, tension: .2 },
+                    { label: 'Host CPU Forecast', data: Array(aiData.series_labels.length).fill(null).concat(aiData.host_cpu_forecast), borderColor: '#f97316', borderDash: [6,4], fill: false, tension: .2 },
+                    { label: 'Host CPU Anomaly', data: aiData.host_cpu_series.map((v,i) => aiData.host_cpu_anomaly_indexes.includes(i) ? v : null).concat(Array(aiData.forecast_labels.length).fill(null)), borderColor: '#dc2626', backgroundColor: '#dc2626', pointRadius: 4, showLine: false }
+                ]
+            },
+            options: { ...commonLine, onClick: (e, el) => { if (el.length) drillFromAi(el[0].index, 'host_cpu'); } }
+        });
+
+        new Chart(document.getElementById('sessionForecastChart'), {
+            type: 'line',
+            data: {
+                labels: aiData.series_labels.concat(aiData.forecast_labels),
+                datasets: [
+                    { label: 'Sessions Actual', data: aiData.session_series.concat(Array(aiData.forecast_labels.length).fill(null)), borderColor: '#22c55e', fill: false, tension: .2 },
+                    { label: 'Sessions Forecast', data: Array(aiData.series_labels.length).fill(null).concat(aiData.session_forecast), borderColor: '#f59e0b', borderDash: [6,4], fill: false, tension: .2 },
+                    { label: 'Session Anomaly', data: aiData.session_series.map((v,i) => aiData.session_anomaly_indexes.includes(i) ? v : null).concat(Array(aiData.forecast_labels.length).fill(null)), borderColor: '#dc2626', backgroundColor: '#dc2626', pointRadius: 4, showLine: false }
+                ]
+            },
+            options: { ...commonLine, onClick: (e, el) => { if (el.length) drillFromAi(el[0].index, 'active_sessions'); } }
+        });
+
+        function applyTheme() {
+            const mode = localStorage.getItem('theme_mode') || 'light';
+            document.body.classList.toggle('dark', mode === 'dark');
+        }
+        function toggleTheme() {
+            const mode = localStorage.getItem('theme_mode') || 'light';
+            localStorage.setItem('theme_mode', mode === 'dark' ? 'light' : 'dark');
+            applyTheme();
+        }
+        applyTheme();
+    </script>
+</body>
+</html>

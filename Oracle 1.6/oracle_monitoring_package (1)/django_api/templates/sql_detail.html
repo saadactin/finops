@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon SQL Drilldown - {{ sql_id }}</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@500&display=swap');
+        :root {
+            --bg: #f2f6fc;
+            --card: #ffffff;
+            --line: #dbe5f1;
+            --text: #12263f;
+            --muted: #61758f;
+            --brand: #0f4c75;
+            --brand-2: #148b86;
+            --ok: #15803d;
+            --warn: #b45309;
+            --bad: #b91c1c;
+        }
+        body { margin: 0; background: var(--bg); color: var(--text); font-family: 'Space Grotesk', sans-serif; }
+        .header {
+            background: linear-gradient(120deg, var(--brand), var(--brand-2));
+            color: #fff;
+            padding: 18px 22px;
+        }
+        .header h1 { margin: 0; font-size: 24px; }
+        .header .meta { font-size: 12px; margin-top: 6px; opacity: .95; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+        .container { max-width: 1550px; margin: 16px auto; padding: 0 14px 20px; }
+        .card {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            padding: 14px;
+            margin-bottom: 12px;
+            overflow-x: auto;
+        }
+        .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+        .stat { border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: #f8fbff; }
+        .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+        .v { font-size: 21px; font-weight: 700; margin-top: 4px; color: var(--brand); }
+        .subtle { font-size: 12px; color: var(--muted); }
+        .pill { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+        .Critical { background: #fee2e2; color: #991b1b; }
+        .Warning { background: #fef3c7; color: #92400e; }
+        .Info { background: #dbeafe; color: #1e3a8a; }
+        .ok { color: var(--ok); font-weight: 700; }
+        .warn { color: var(--warn); font-weight: 700; }
+        .bad { color: var(--bad); font-weight: 700; }
+        table { width: 100%; border-collapse: collapse; min-width: 920px; }
+        th, td { padding: 9px; border-bottom: 1px solid #eef2f7; text-align: left; font-size: 12px; vertical-align: top; }
+        th { background: #f8fbff; text-transform: uppercase; font-size: 11px; color: var(--muted); letter-spacing: .45px; }
+        a { color: #1d4ed8; text-decoration: none; font-weight: 700; }
+        a:hover { text-decoration: underline; }
+        pre {
+            white-space: pre-wrap; word-break: break-word; margin: 0;
+            font-family: 'JetBrains Mono', monospace; font-size: 12px;
+            background: #0f172a; color: #d7e3f4; border-radius: 8px; padding: 12px;
+        }
+        .controls { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+        .controls label { font-size: 11px; color: var(--muted); text-transform: uppercase; font-weight: 700; display:block; margin-bottom:4px; }
+        .controls input, .controls select, .controls button {
+            padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); font-size: 12px; font-family: 'Space Grotesk', sans-serif;
+        }
+        .controls button { background: var(--brand); color: #fff; border: 0; font-weight: 700; }
+        .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 12px; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>ActMon SQL Drilldown: {{ sql_id }}</h1>
+        <div class="meta">
+            <span>{% if agent_name %}Agent: {{ agent_name }}{% else %}All Agents{% endif %}</span>
+            <span>Schema: {{ schema_name|default:"-" }}</span>
+            <span>Module: {{ module_name|default:"-" }}</span>
+            <span>Current Plan: {{ plan_hash_value|default:"-" }}</span>
+            <span>Range: Last {{ hours }}h</span>
+        </div>
+    </div>
+
+    <div class="container">
+        <div class="card controls">
+            <a href="{% url 'dashboard' %}">Back to Dashboard</a>
+            <label>Time Range
+                <select onchange="window.location.href='?hours=' + this.value + '{% if agent_name %}&agent={{ agent_name|urlencode }}{% endif %}'">
+                    {% for opt in time_options %}
+                    <option value="{{ opt }}" {% if opt == hours %}selected{% endif %}>
+                        {% if opt == 1 %}Last Hour{% elif opt == 6 %}Last 6 Hours{% elif opt == 24 %}Last 24 Hours{% elif opt == 168 %}Last 7 Days{% endif %}
+                    </option>
+                    {% endfor %}
+                </select>
+            </label>
+        </div>
+
+        <div class="card">
+            <strong>Regression Detector</strong>
+            <div style="margin-top:6px;">
+                <span class="pill {{ regression.severity }}">{{ regression.status }}</span>
+                <span class="subtle" style="margin-left:8px;">Elapsed Ratio: {{ regression.elapsed_ratio|floatformat:2 }}x | CPU Ratio: {{ regression.cpu_ratio|floatformat:2 }}x</span>
+            </div>
+            <div class="subtle" style="margin-top:8px;">{{ regression.details }}</div>
+        </div>
+
+        <div class="card stats">
+            <div class="stat"><div class="k">Total Executions</div><div class="v">{{ stats.total_exec|default:0 }}</div></div>
+            <div class="stat"><div class="k">Total Elapsed Delta</div><div class="v">{{ stats.total_elapsed|default:0 }}</div></div>
+            <div class="stat"><div class="k">Total CPU Delta</div><div class="v">{{ stats.total_cpu|default:0 }}</div></div>
+            <div class="stat"><div class="k">Total Buffer Gets</div><div class="v">{{ stats.total_buffer_gets|default:0 }}</div></div>
+            <div class="stat"><div class="k">Total Disk Reads</div><div class="v">{{ stats.total_disk_reads|default:0 }}</div></div>
+            <div class="stat"><div class="k">Plan Changes</div><div class="v">{{ plan_change_count }}</div></div>
+        </div>
+
+        <div class="card stats">
+            <div class="stat"><div class="k">Elapsed / Exec</div><div class="v">{{ per_exec.elapsed_per_exec|floatformat:2 }}</div></div>
+            <div class="stat"><div class="k">CPU / Exec</div><div class="v">{{ per_exec.cpu_per_exec|floatformat:2 }}</div></div>
+            <div class="stat"><div class="k">Buffer Gets / Exec</div><div class="v">{{ per_exec.buffer_per_exec|floatformat:2 }}</div></div>
+            <div class="stat"><div class="k">Disk Reads / Exec</div><div class="v">{{ per_exec.disk_per_exec|floatformat:2 }}</div></div>
+            {% if fix_impact %}
+            <div class="stat"><div class="k">SQL CPU Share</div><div class="v">{{ fix_impact.sql_cpu_share_pct|floatformat:2 }}%</div></div>
+            <div class="stat"><div class="k">Est. Gain (30% Tune)</div><div class="v">{{ fix_impact.est_gain_30pct_tune|floatformat:2 }}%</div></div>
+            {% endif %}
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">SQL Text</h3>
+            {% if sql_text %}
+            <pre>{{ sql_text }}</pre>
+            {% else %}
+            <div class="subtle">No SQL text captured yet for this SQL ID.</div>
+            {% endif %}
+        </div>
+
+        <div class="card two-col">
+            <div>
+                <h3 style="margin-top:0;">Performance Trend</h3>
+                <canvas id="sqlTrend" style="max-height:320px;"></canvas>
+            </div>
+            <div>
+                <h3 style="margin-top:0;">Wait Profile (This SQL)</h3>
+                <table>
+                    <thead>
+                        <tr><th>Event</th><th>Class</th><th>Sessions</th><th>Share %</th></tr>
+                    </thead>
+                    <tbody>
+                        {% for w in wait_profile %}
+                        <tr>
+                            <td>{{ w.event }}</td>
+                            <td>{{ w.wait_class|default:"-" }}</td>
+                            <td>{{ w.total_sessions }}</td>
+                            <td>{{ w.share_pct|floatformat:2 }}%</td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="4">No wait samples for this SQL in selected period.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">Plan Change Timeline</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Plan Hash</th>
+                        <th>First Seen</th>
+                        <th>Last Seen</th>
+                        <th>Samples</th>
+                        <th>Execs</th>
+                        <th>Elapsed/Exec</th>
+                        <th>CPU/Exec</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for p in plan_timeline %}
+                    <tr>
+                        <td>{{ p.plan_hash_value }}</td>
+                        <td>{{ p.first_seen|date:"Y-m-d H:i:s" }}</td>
+                        <td>{{ p.last_seen|date:"Y-m-d H:i:s" }}</td>
+                        <td>{{ p.samples }}</td>
+                        <td>{{ p.total_exec|default:0 }}</td>
+                        <td>{{ p.elapsed_per_exec|floatformat:2 }}</td>
+                        <td>{{ p.cpu_per_exec|floatformat:2 }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="7">No plan-hash data available.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">Before vs After SQL Compare</h3>
+            <form method="get" class="controls" style="margin-bottom:8px;">
+                {% if agent_name %}<input type="hidden" name="agent" value="{{ agent_name }}">{% endif %}
+                <input type="hidden" name="hours" value="{{ hours }}">
+                <div><label>Before Start</label><input type="datetime-local" name="before_start" value="{{ before_start_input }}"></div>
+                <div><label>Before End</label><input type="datetime-local" name="before_end" value="{{ before_end_input }}"></div>
+                <div><label>After Start</label><input type="datetime-local" name="after_start" value="{{ after_start_input }}"></div>
+                <div><label>After End</label><input type="datetime-local" name="after_end" value="{{ after_end_input }}"></div>
+                <div><button type="submit">Compare</button></div>
+            </form>
+            {% if compare_error %}
+            <div class="bad">{{ compare_error }}</div>
+            {% endif %}
+            {% if compare_sql %}
+            <table>
+                <thead><tr><th>Metric</th><th>Before</th><th>After</th><th>Delta</th></tr></thead>
+                <tbody>
+                    <tr>
+                        <td>Elapsed/Exec</td>
+                        <td>{{ compare_sql.before.elapsed_per_exec|floatformat:2 }}</td>
+                        <td>{{ compare_sql.after.elapsed_per_exec|floatformat:2 }}</td>
+                        <td class="{% if compare_sql.delta_elapsed_per_exec > 0 %}bad{% else %}ok{% endif %}">{{ compare_sql.delta_elapsed_per_exec|floatformat:2 }}</td>
+                    </tr>
+                    <tr>
+                        <td>CPU/Exec</td>
+                        <td>{{ compare_sql.before.cpu_per_exec|floatformat:2 }}</td>
+                        <td>{{ compare_sql.after.cpu_per_exec|floatformat:2 }}</td>
+                        <td class="{% if compare_sql.delta_cpu_per_exec > 0 %}bad{% else %}ok{% endif %}">{{ compare_sql.delta_cpu_per_exec|floatformat:2 }}</td>
+                    </tr>
+                </tbody>
+            </table>
+            {% else %}
+            <div class="subtle">Provide both windows to compare SQL behavior before and after a change.</div>
+            {% endif %}
+        </div>
+
+        <div class="card two-col">
+            <div>
+                <h3 style="margin-top:0;">Risk Flags</h3>
+                <ul>
+                    {% for r in risk_flags %}
+                    <li>{{ r }}</li>
+                    {% endfor %}
+                </ul>
+            </div>
+            <div>
+                <h3 style="margin-top:0;">Suggested Fix Steps</h3>
+                <ul>
+                    {% for a in tuning_actions %}
+                    <li>{{ a }}</li>
+                    {% endfor %}
+                </ul>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">Peer SQL in Same Module</h3>
+            <table>
+                <thead><tr><th>SQL ID</th><th>Total CPU</th><th>Total Elapsed</th><th>Samples</th></tr></thead>
+                <tbody>
+                    {% for p in peer_sql %}
+                    <tr>
+                        <td><a href="{% url 'sql_detail' p.sql_id %}?{% if agent_name %}agent={{ agent_name|urlencode }}&{% endif %}hours={{ hours }}">{{ p.sql_id }}</a></td>
+                        <td>{{ p.total_cpu }}</td>
+                        <td>{{ p.total_elapsed }}</td>
+                        <td>{{ p.samples }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="4">No peer SQL found for this module in selected range.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">Recent Samples</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Timestamp</th>
+                        <th>Agent</th>
+                        <th>Schema</th>
+                        <th>Module</th>
+                        <th>Plan Hash</th>
+                        <th>Elapsed Delta</th>
+                        <th>CPU Delta</th>
+                        <th>Buffer Gets</th>
+                        <th>Disk Reads</th>
+                        <th>Executions</th>
+                        <th>RCA</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in rows %}
+                    <tr>
+                        <td>{{ r.timestamp|date:"Y-m-d H:i:s" }}</td>
+                        <td>{{ r.agent_name }}</td>
+                        <td>{{ r.parsing_schema_name|default:"-" }}</td>
+                        <td>{{ r.module|default:"-" }}</td>
+                        <td>{{ r.plan_hash_value|default:"-" }}</td>
+                        <td>{{ r.elapsed_time_delta }}</td>
+                        <td>{{ r.cpu_time_delta }}</td>
+                        <td>{{ r.buffer_gets_delta }}</td>
+                        <td>{{ r.disk_reads_delta }}</td>
+                        <td>{{ r.executions_delta }}</td>
+                        <td>
+                            {% if r.snapshot_id %}
+                            <a href="{% url 'agent_time_drilldown' r.agent_name %}?metric=db_cpu&at={{ r.timestamp|date:'c'|urlencode }}&metric_id={{ r.snapshot_id }}">Open</a>
+                            {% else %}
+                            -
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="11">No samples found.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        const chartData = {{ chart_data|safe }};
+        if (chartData && chartData.timestamps && chartData.timestamps.length) {
+            new Chart(document.getElementById('sqlTrend'), {
+                type: 'line',
+                data: {
+                    labels: chartData.timestamps,
+                    datasets: [
+                        { label: 'Elapsed Delta', data: chartData.elapsed, borderColor: '#0f7cdb', fill: false, tension: 0.2 },
+                        { label: 'CPU Delta', data: chartData.cpu, borderColor: '#ff6a00', fill: false, tension: 0.2 },
+                        { label: 'Buffer Gets', data: chartData.buffer_gets, borderColor: '#16a34a', fill: false, tension: 0.2 },
+                        { label: 'Executions', data: chartData.execs, borderColor: '#9333ea', fill: false, tension: 0.2 },
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    interaction: { mode: 'index', intersect: false },
+                    scales: { y: { beginAtZero: true } }
+                }
+            });
+        }
+    </script>
+</body>
+</html>

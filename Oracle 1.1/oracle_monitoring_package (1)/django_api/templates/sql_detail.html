@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SQL {{ sql_id }} Details</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #f5f5f5; margin: 0; color: #333; }
+        .header { background: #143f6b; color: #fff; padding: 20px 32px; }
+        .header h1 { margin: 0; font-size: 22px; }
+        .container { max-width: 1450px; margin: 20px auto; padding: 0 20px 30px; }
+        .card { background: #fff; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.1); padding: 20px; margin-bottom: 20px; overflow-x: auto; }
+        .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+        .stat { background: #f8fbff; border: 1px solid #dce8f5; border-radius: 6px; padding: 12px; }
+        .stat .k { font-size: 12px; color: #666; text-transform: uppercase; }
+        .stat .v { font-size: 22px; font-weight: 700; color: #143f6b; margin-top: 4px; }
+        pre { white-space: pre-wrap; word-break: break-word; font-family: Consolas, monospace; background: #0f1720; color: #d6e2f3; padding: 14px; border-radius: 6px; font-size: 12px; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 10px; border-bottom: 1px solid #eee; text-align: left; font-size: 12px; }
+        th { background: #f4f7fb; font-weight: 600; }
+        a { color: #2a5bd7; text-decoration: none; font-weight: 600; }
+        a:hover { text-decoration: underline; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>SQL Detail: {{ sql_id }}</h1>
+        <div>
+            {% if agent_name %}Agent: {{ agent_name }} | {% endif %}
+            Time Range:
+            <select onchange="window.location.href='?hours=' + this.value + '{% if agent_name %}&agent={{ agent_name|urlencode }}{% endif %}'">
+                {% for opt in time_options %}
+                    <option value="{{ opt }}" {% if opt == hours %}selected{% endif %}>
+                        {% if opt == 1 %}Last Hour{% elif opt == 6 %}Last 6 Hours{% elif opt == 24 %}Last 24 Hours{% elif opt == 168 %}Last 7 Days{% endif %}
+                    </option>
+                {% endfor %}
+            </select>
+        </div>
+    </div>
+
+    <div class="container">
+        <div class="card">
+            <a href="{% url 'dashboard' %}">Back to Dashboard</a>
+        </div>
+
+        <div class="card">
+            <h2>SQL Text</h2>
+            {% if sql_text %}
+            <pre>{{ sql_text }}</pre>
+            {% else %}
+            <div>No SQL text captured yet for this SQL ID. Let agent run a few cycles.</div>
+            {% endif %}
+        </div>
+
+        <div class="card stats">
+            <div class="stat"><div class="k">Total Executions</div><div class="v">{{ stats.total_exec|default:0 }}</div></div>
+            <div class="stat"><div class="k">Total Elapsed Delta</div><div class="v">{{ stats.total_elapsed|default:0 }}</div></div>
+            <div class="stat"><div class="k">Total CPU Delta</div><div class="v">{{ stats.total_cpu|default:0 }}</div></div>
+            <div class="stat"><div class="k">Total Buffer Gets</div><div class="v">{{ stats.total_buffer_gets|default:0 }}</div></div>
+            <div class="stat"><div class="k">Max Elapsed Delta</div><div class="v">{{ stats.max_elapsed|default:0 }}</div></div>
+            <div class="stat"><div class="k">Max CPU Delta</div><div class="v">{{ stats.max_cpu|default:0 }}</div></div>
+        </div>
+
+        <div class="card">
+            <h2>Performance Trend</h2>
+            <canvas id="sqlTrend" style="max-height:320px;"></canvas>
+        </div>
+
+        <div class="card">
+            <h2>Recent Samples</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Timestamp</th>
+                        <th>Agent</th>
+                        <th>Schema</th>
+                        <th>Module</th>
+                        <th>Elapsed Delta</th>
+                        <th>CPU Delta</th>
+                        <th>Buffer Gets</th>
+                        <th>Disk Reads</th>
+                        <th>Executions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in rows %}
+                    <tr>
+                        <td>{{ r.timestamp|date:"Y-m-d H:i:s" }}</td>
+                        <td>{{ r.agent_name }}</td>
+                        <td>{{ r.parsing_schema_name|default:"-" }}</td>
+                        <td>{{ r.module|default:"-" }}</td>
+                        <td>{{ r.elapsed_time_delta }}</td>
+                        <td>{{ r.cpu_time_delta }}</td>
+                        <td>{{ r.buffer_gets_delta }}</td>
+                        <td>{{ r.disk_reads_delta }}</td>
+                        <td>{{ r.executions_delta }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="9">No samples found.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        const chartData = {{ chart_data|safe }};
+        if (chartData && chartData.timestamps && chartData.timestamps.length) {
+            new Chart(document.getElementById('sqlTrend'), {
+                type: 'line',
+                data: {
+                    labels: chartData.timestamps,
+                    datasets: [
+                        { label: 'Elapsed Delta', data: chartData.elapsed, borderColor: '#0f7cdb', backgroundColor: 'rgba(15,124,219,0.1)', fill: false, tension: 0.2 },
+                        { label: 'CPU Delta', data: chartData.cpu, borderColor: '#ff6a00', backgroundColor: 'rgba(255,106,0,0.1)', fill: false, tension: 0.2 },
+                        { label: 'Buffer Gets Delta', data: chartData.buffer_gets, borderColor: '#2ea44f', backgroundColor: 'rgba(46,164,79,0.1)', fill: false, tension: 0.2 }
+                    ]
+                },
+                options: { responsive: true, scales: { y: { beginAtZero: true } } }
+            });
+        }
+    </script>
+</body>
+</html>

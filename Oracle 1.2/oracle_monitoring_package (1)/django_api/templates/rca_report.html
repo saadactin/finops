@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon RCA Report - {{ agent_name }}</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, sans-serif; background: #f4f7fb; color: #1f2937; }
+        .header { background: #0f4c75; color: #fff; padding: 18px 22px; }
+        .header h1 { margin: 0; font-size: 22px; }
+        .header .meta { margin-top: 6px; font-size: 12px; opacity: .95; }
+        .container { max-width: 1500px; margin: 18px auto; padding: 0 14px 22px; }
+        .card { background: #fff; border: 1px solid #d8e2ef; border-radius: 10px; padding: 14px; margin-bottom: 12px; overflow-x: auto; }
+        .controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+        label { font-size: 12px; font-weight: 700; color: #4b5563; display: block; margin-bottom: 4px; }
+        input, button { padding: 8px 10px; border: 1px solid #cfd8e3; border-radius: 8px; font-size: 12px; }
+        button { background: #0f4c75; color: #fff; border: 0; font-weight: 700; cursor: pointer; }
+        button:hover { opacity: .95; }
+        .pill { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+        .Critical { background: #fee2e2; color: #991b1b; }
+        .Warning { background: #fef3c7; color: #92400e; }
+        .Info { background: #dbeafe; color: #1e3a8a; }
+        .stats { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+        .stat { background: #f8fbff; border: 1px solid #dbe7f4; border-radius: 8px; padding: 10px; }
+        .k { font-size: 11px; text-transform: uppercase; color: #6b7280; }
+        .v { margin-top: 4px; font-size: 22px; font-weight: 700; color: #0f4c75; }
+        table { width: 100%; border-collapse: collapse; min-width: 900px; }
+        th, td { padding: 9px; border-bottom: 1px solid #edf2f7; text-align: left; font-size: 12px; vertical-align: top; }
+        th { background: #f8fafc; color: #4b5563; text-transform: uppercase; font-size: 11px; letter-spacing: .4px; }
+        ul { margin: 0; padding-left: 18px; }
+        li { margin: 3px 0; }
+        a { color: #1d4ed8; text-decoration: none; font-weight: 600; }
+        a:hover { text-decoration: underline; }
+        .error { color: #991b1b; font-size: 12px; font-weight: 700; }
+        @media print {
+            .no-print { display: none; }
+            body { background: #fff; }
+            .card { border-color: #d1d5db; box-shadow: none; }
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>ActMon Root Cause Analysis Report - {{ agent_name }}</h1>
+        <div class="meta">
+            Period: {{ start_time|date:"Y-m-d H:i" }} to {{ end_time|date:"Y-m-d H:i" }} |
+            Generated: {{ generated_at|date:"Y-m-d H:i:s" }}
+        </div>
+    </div>
+    <div class="container">
+        <div class="card no-print">
+            <div style="margin-bottom:10px;">
+                <a href="{% url 'agent_detail' agent_name %}">Back to Agent Dashboard</a>
+                <a href="#" onclick="window.print(); return false;" style="margin-left:10px;">Print/Save PDF</a>
+            </div>
+            <form method="get" class="controls">
+                <div>
+                    <label>Start Time</label>
+                    <input type="datetime-local" name="start" value="{{ start_input }}">
+                </div>
+                <div>
+                    <label>End Time</label>
+                    <input type="datetime-local" name="end" value="{{ end_input }}">
+                </div>
+                <div>
+                    <button type="submit">Generate ActMon RCA Report</button>
+                </div>
+            </form>
+            {% if error %}<div class="error" style="margin-top:8px;">{{ error }}</div>{% endif %}
+        </div>
+
+        <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                <strong>Executive Summary</strong>
+                <span class="pill {{ overall_severity }}">{{ overall_severity }}</span>
+            </div>
+            <div style="margin-top:10px;" class="stats">
+                <div class="stat"><div class="k">Samples</div><div class="v">{{ summary.samples|default:0 }}</div></div>
+                <div class="stat"><div class="k">Avg DB CPU</div><div class="v">{{ summary.avg_db_cpu|default_if_none:0|floatformat:1 }}%</div></div>
+                <div class="stat"><div class="k">Max DB CPU</div><div class="v">{{ summary.max_db_cpu|default_if_none:0|floatformat:1 }}%</div></div>
+                <div class="stat"><div class="k">Max Host CPU</div><div class="v">{{ summary.max_host_cpu|default_if_none:0|floatformat:1 }}%</div></div>
+                <div class="stat"><div class="k">Max Sessions</div><div class="v">{{ summary.max_sessions|default_if_none:0|floatformat:0 }}</div></div>
+                <div class="stat"><div class="k">Critical Incidents</div><div class="v">{{ incident_summary.critical }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <strong>Timing Facts (Selected Window)</strong>
+            <div style="margin-top:10px;" class="stats">
+                <div class="stat"><div class="k">Window Duration</div><div class="v" style="font-size:16px;">{{ window_duration_hms }} ({{ window_duration_seconds }}s)</div></div>
+                <div class="stat"><div class="k">First Sample</div><div class="v" style="font-size:15px;">{% if first_sample_time %}{{ first_sample_time|date:"Y-m-d H:i:s" }}{% else %}-{% endif %}</div></div>
+                <div class="stat"><div class="k">Last Sample</div><div class="v" style="font-size:15px;">{% if last_sample_time %}{{ last_sample_time|date:"Y-m-d H:i:s" }}{% else %}-{% endif %}</div></div>
+                <div class="stat"><div class="k">Avg Sample Interval (sec)</div><div class="v">{{ avg_sample_interval_seconds|floatformat:1 }}</div></div>
+            </div>
+            <div style="margin-top:6px;font-size:12px;color:#6b7280;">
+                Window duration is in seconds. Use this to verify if enough samples were captured for reliable RCA.
+            </div>
+        </div>
+
+        <div class="card">
+            <strong>Performance Trend & Spike View</strong>
+            <div style="margin-top:8px;font-size:12px;color:#6b7280;">Blue lines: DB/Host CPU. Green bars: Active Sessions. Click anywhere for period visual context.</div>
+            <canvas id="rcaTrendChart" style="max-height:340px; margin-top:8px;"></canvas>
+        </div>
+
+        <div class="card">
+            <strong>Root Cause Findings</strong>
+            <ul style="margin-top:8px;">
+                {% for x in findings %}
+                <li>{{ x }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+
+        <div class="card">
+            <strong>Metric Distribution (Facts)</strong>
+            <div class="stats" style="margin-top:8px;">
+                <div class="stat"><div class="k">DB CPU P50 / P95</div><div class="v" style="font-size:16px;">{{ distribution.db_cpu_p50|floatformat:1 }}% / {{ distribution.db_cpu_p95|floatformat:1 }}%</div></div>
+                <div class="stat"><div class="k">Host CPU P50 / P95</div><div class="v" style="font-size:16px;">{{ distribution.host_cpu_p50|floatformat:1 }}% / {{ distribution.host_cpu_p95|floatformat:1 }}%</div></div>
+                <div class="stat"><div class="k">Memory P50 / P95</div><div class="v" style="font-size:16px;">{{ distribution.memory_p50|floatformat:1 }}% / {{ distribution.memory_p95|floatformat:1 }}%</div></div>
+                <div class="stat"><div class="k">Sessions P50 / P95</div><div class="v" style="font-size:16px;">{{ distribution.sessions_p50|floatformat:1 }} / {{ distribution.sessions_p95|floatformat:1 }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <strong>Peak Points in Selected Time</strong>
+            <table style="margin-top:8px;">
+                <thead>
+                    <tr>
+                        <th>Peak Type</th>
+                        <th>Timestamp</th>
+                        <th>Value</th>
+                        <th>Drill-down</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>DB CPU Peak</td>
+                        <td>{% if peak_db_cpu %}{{ peak_db_cpu.timestamp|date:"Y-m-d H:i:s" }}{% else %}-{% endif %}</td>
+                        <td>{% if peak_db_cpu %}{{ peak_db_cpu.db_cpu|floatformat:2 }}%{% else %}-{% endif %}</td>
+                        <td>{% if peak_db_cpu %}<a href="{% url 'agent_time_drilldown' agent_name %}?metric=db_cpu&at={{ peak_db_cpu.timestamp|date:'c'|urlencode }}&metric_id={{ peak_db_cpu.id }}">Open RCA</a>{% else %}-{% endif %}</td>
+                    </tr>
+                    <tr>
+                        <td>Host CPU Peak</td>
+                        <td>{% if peak_host_cpu %}{{ peak_host_cpu.timestamp|date:"Y-m-d H:i:s" }}{% else %}-{% endif %}</td>
+                        <td>{% if peak_host_cpu %}{{ peak_host_cpu.host_cpu|floatformat:2 }}%{% else %}-{% endif %}</td>
+                        <td>{% if peak_host_cpu %}<a href="{% url 'agent_time_drilldown' agent_name %}?metric=host_cpu&at={{ peak_host_cpu.timestamp|date:'c'|urlencode }}&metric_id={{ peak_host_cpu.id }}">Open RCA</a>{% else %}-{% endif %}</td>
+                    </tr>
+                    <tr>
+                        <td>Session Peak</td>
+                        <td>{% if peak_sessions %}{{ peak_sessions.timestamp|date:"Y-m-d H:i:s" }}{% else %}-{% endif %}</td>
+                        <td>{% if peak_sessions %}{{ peak_sessions.active_sessions }}{% else %}-{% endif %}</td>
+                        <td>{% if peak_sessions %}<a href="{% url 'agent_time_drilldown' agent_name %}?metric=active_sessions&at={{ peak_sessions.timestamp|date:'c'|urlencode }}&metric_id={{ peak_sessions.id }}">Open RCA</a>{% else %}-{% endif %}</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <strong>Spike Evidence Timeline (Fact-Based)</strong>
+            <table style="margin-top:8px;">
+                <thead>
+                    <tr>
+                        <th>Timestamp</th>
+                        <th>Spike Score</th>
+                        <th>DB CPU</th>
+                        <th>Host CPU</th>
+                        <th>Memory</th>
+                        <th>Sessions</th>
+                        <th>Likely Cause</th>
+                        <th>Top SQL</th>
+                        <th>Top Wait Event</th>
+                        <th>Drill-down</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for s in spike_events %}
+                    <tr>
+                        <td>{{ s.timestamp|date:"Y-m-d H:i:s" }}</td>
+                        <td>{{ s.score }}</td>
+                        <td>{{ s.db_cpu|floatformat:1 }}%</td>
+                        <td>{{ s.host_cpu|floatformat:1 }}%</td>
+                        <td>{{ s.host_memory|floatformat:1 }}%</td>
+                        <td>{{ s.active_sessions }}</td>
+                        <td>{{ s.cause_hint }}</td>
+                        <td>
+                            {% if s.top_sql_id %}
+                            <a href="{% url 'sql_detail' s.top_sql_id %}?agent={{ agent_name|urlencode }}">{{ s.top_sql_id }}</a>
+                            (CPU: {{ s.top_sql_cpu_delta }})
+                            {% else %}
+                            -
+                            {% endif %}
+                        </td>
+                        <td>{% if s.top_wait_event %}{{ s.top_wait_event }} ({{ s.top_wait_sessions }}){% else %}-{% endif %}</td>
+                        <td><a href="{% url 'agent_time_drilldown' agent_name %}?metric=db_cpu&at={{ s.timestamp|date:'c'|urlencode }}&metric_id={{ s.metric_id }}">Open RCA</a></td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="10">No spike evidence rows found for selected period.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <strong>Spike Cause Summary</strong>
+            <div class="stats" style="margin-top:8px;">
+                <div class="stat"><div class="k">DB CPU Pressure Spikes</div><div class="v">{{ cause_summary.db_cpu_pressure }}</div></div>
+                <div class="stat"><div class="k">Host CPU Pressure Spikes</div><div class="v">{{ cause_summary.host_cpu_pressure }}</div></div>
+                <div class="stat"><div class="k">Session Pressure Spikes</div><div class="v">{{ cause_summary.session_pressure }}</div></div>
+                <div class="stat"><div class="k">Memory Pressure Spikes</div><div class="v">{{ cause_summary.memory_pressure }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <strong>Top SQL by CPU Contribution</strong>
+            <table style="margin-top:8px;">
+                <thead>
+                    <tr>
+                        <th>SQL ID</th>
+                        <th>Schema</th>
+                        <th>Module</th>
+                        <th>Total CPU Delta</th>
+                        <th>CPU %</th>
+                        <th>Total Elapsed</th>
+                        <th>Samples</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for s in top_sql_cpu %}
+                    <tr>
+                        <td><a href="{% url 'sql_detail' s.sql_id %}?agent={{ agent_name|urlencode }}">{{ s.sql_id }}</a></td>
+                        <td>{{ s.parsing_schema_name|default:"-" }}</td>
+                        <td>{{ s.module|default:"-" }}</td>
+                        <td>{{ s.total_cpu|default:0 }}</td>
+                        <td>{{ s.cpu_pct|floatformat:2 }}%</td>
+                        <td>{{ s.total_elapsed|default:0 }}</td>
+                        <td>{{ s.samples }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="7">No SQL samples found in selected period.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <strong>Top Application Modules by SQL CPU</strong>
+            <table style="margin-top:8px;">
+                <thead>
+                    <tr>
+                        <th>Module</th>
+                        <th>Total CPU Delta</th>
+                        <th>Total Elapsed</th>
+                        <th>Samples</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for m in top_modules %}
+                    <tr>
+                        <td>{{ m.module }}</td>
+                        <td>{{ m.total_cpu|default:0 }}</td>
+                        <td>{{ m.total_elapsed|default:0 }}</td>
+                        <td>{{ m.samples }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="4">No module-level SQL activity found in selected period.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <strong>Top Schemas by SQL CPU</strong>
+            <table style="margin-top:8px;">
+                <thead>
+                    <tr>
+                        <th>Schema</th>
+                        <th>Total CPU Delta</th>
+                        <th>Total Elapsed</th>
+                        <th>Samples</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for s in top_schemas %}
+                    <tr>
+                        <td>{{ s.parsing_schema_name }}</td>
+                        <td>{{ s.total_cpu|default:0 }}</td>
+                        <td>{{ s.total_elapsed|default:0 }}</td>
+                        <td>{{ s.samples }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="4">No schema-level SQL activity found in selected period.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <strong>Wait Event Summary</strong>
+            <table style="margin-top:8px;">
+                <thead>
+                    <tr>
+                        <th>Wait Event</th>
+                        <th>Wait Class</th>
+                        <th>Total Sessions</th>
+                        <th>Unique SQL IDs</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for w in top_wait_events %}
+                    <tr>
+                        <td>{{ w.event }}</td>
+                        <td>{{ w.wait_class|default:"-" }}</td>
+                        <td>{{ w.total_sessions }}</td>
+                        <td>{{ w.unique_sql }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="4">No wait events found in selected period.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <strong>Event to SQL Mapping (RCA Focus)</strong>
+            <table style="margin-top:8px;">
+                <thead>
+                    <tr>
+                        <th>Wait Event</th>
+                        <th>Top SQL IDs (by waiting sessions)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for e in event_sql_map %}
+                    <tr>
+                        <td>{{ e.event }}<br><span style="font-size:11px;color:#6b7280;">Class: {{ e.wait_class }}, Sessions: {{ e.total_sessions }}</span></td>
+                        <td>
+                            {% if e.sql_ids %}
+                            <ul>
+                                {% for s in e.sql_ids %}
+                                <li><a href="{% url 'sql_detail' s.sql_id %}?agent={{ agent_name|urlencode }}">{{ s.sql_id }}</a> ({{ s.total_sessions }} sessions)</li>
+                                {% endfor %}
+                            </ul>
+                            {% else %}
+                            -
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="2">No event-to-SQL mapping available for this period.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <strong>Peak-Time Correlation Evidence</strong>
+            <table style="margin-top:8px;">
+                <thead>
+                    <tr>
+                        <th>Peak</th>
+                        <th>Timestamp</th>
+                        <th>Top SQL</th>
+                        <th>Top Wait Event</th>
+                        <th>Incidents +/- 5 min</th>
+                        <th>Drill-down</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for p in peak_correlations %}
+                    <tr>
+                        <td>{{ p.label }}</td>
+                        <td>{{ p.timestamp|date:"Y-m-d H:i:s" }}</td>
+                        <td>
+                            {% if p.top_sql_id %}
+                            <a href="{% url 'sql_detail' p.top_sql_id %}?agent={{ agent_name|urlencode }}">{{ p.top_sql_id }}</a>
+                            (CPU: {{ p.top_sql_cpu_delta }})
+                            {% else %}
+                            -
+                            {% endif %}
+                        </td>
+                        <td>{% if p.top_wait_event %}{{ p.top_wait_event }} ({{ p.top_wait_sessions }}){% else %}-{% endif %}</td>
+                        <td>{{ p.near_incidents }}</td>
+                        <td><a href="{% url 'agent_time_drilldown' agent_name %}?metric=db_cpu&at={{ p.timestamp|date:'c'|urlencode }}&metric_id={{ p.metric_id }}">Open RCA</a></td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="6">No peak correlation evidence available.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <strong>Threshold Breach Count</strong>
+            <div class="stats" style="margin-top:8px;">
+                <div class="stat"><div class="k">DB CPU > 90</div><div class="v">{{ threshold_counts.db_cpu_critical }}</div></div>
+                <div class="stat"><div class="k">Host CPU > 90</div><div class="v">{{ threshold_counts.host_cpu_critical }}</div></div>
+                <div class="stat"><div class="k">Memory > 85</div><div class="v">{{ threshold_counts.mem_critical }}</div></div>
+                <div class="stat"><div class="k">Sessions > 200</div><div class="v">{{ threshold_counts.sessions_critical }}</div></div>
+                <div class="stat"><div class="k">Incidents Total</div><div class="v">{{ incident_summary.total }}</div></div>
+                <div class="stat"><div class="k">Warnings</div><div class="v">{{ incident_summary.warning }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <strong>Incident Timeline</strong>
+            <table style="margin-top:8px;">
+                <thead>
+                    <tr>
+                        <th>Start Time</th>
+                        <th>Severity</th>
+                        <th>Description</th>
+                        <th>Status</th>
+                        <th>Duration (sec)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for inc in incident_rows %}
+                    <tr>
+                        <td>{{ inc.start_time|date:"Y-m-d H:i:s" }}</td>
+                        <td><span class="pill {{ inc.severity }}">{{ inc.severity }}</span></td>
+                        <td>{{ inc.description }}</td>
+                        <td>{% if inc.is_active %}Active{% else %}Closed{% endif %}</td>
+                        <td>{{ inc.duration_seconds }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="5">No incidents in selected period.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <strong>Hourly Behavior Table (Trend by Hour)</strong>
+            <table style="margin-top:8px;">
+                <thead>
+                    <tr>
+                        <th>Hour</th>
+                        <th>Samples</th>
+                        <th>Avg DB CPU</th>
+                        <th>Max DB CPU</th>
+                        <th>Avg Host CPU</th>
+                        <th>Max Host CPU</th>
+                        <th>Avg Memory</th>
+                        <th>Max Memory</th>
+                        <th>Avg Sessions</th>
+                        <th>Max Sessions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for h in hourly_rows %}
+                    <tr>
+                        <td>{{ h.hour|date:"Y-m-d H:00" }}</td>
+                        <td>{{ h.samples }}</td>
+                        <td>{{ h.avg_db_cpu|floatformat:1 }}%</td>
+                        <td>{{ h.max_db_cpu|floatformat:1 }}%</td>
+                        <td>{{ h.avg_host_cpu|floatformat:1 }}%</td>
+                        <td>{{ h.max_host_cpu|floatformat:1 }}%</td>
+                        <td>{{ h.avg_memory|floatformat:1 }}%</td>
+                        <td>{{ h.max_memory|floatformat:1 }}%</td>
+                        <td>{{ h.avg_sessions|floatformat:1 }}</td>
+                        <td>{{ h.max_sessions }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="10">No hourly trend rows for selected period.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <strong>Recommended Actions</strong>
+            <ul style="margin-top:8px;">
+                {% for r in recommendations %}
+                <li>{{ r }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+    </div>
+
+    <script>
+        const rcaChart = {{ chart_data|safe }};
+        if (rcaChart && rcaChart.labels && rcaChart.labels.length) {
+            new Chart(document.getElementById('rcaTrendChart'), {
+                data: {
+                    labels: rcaChart.labels,
+                    datasets: [
+                        {
+                            type: 'line',
+                            label: 'DB CPU %',
+                            data: rcaChart.db_cpu,
+                            borderColor: '#2563eb',
+                            backgroundColor: 'rgba(37,99,235,0.12)',
+                            fill: false,
+                            tension: 0.2,
+                            yAxisID: 'y'
+                        },
+                        {
+                            type: 'line',
+                            label: 'Host CPU %',
+                            data: rcaChart.host_cpu,
+                            borderColor: '#1d4ed8',
+                            borderDash: [5, 4],
+                            fill: false,
+                            tension: 0.2,
+                            yAxisID: 'y'
+                        },
+                        {
+                            type: 'line',
+                            label: 'Memory %',
+                            data: rcaChart.host_memory,
+                            borderColor: '#9333ea',
+                            fill: false,
+                            tension: 0.2,
+                            yAxisID: 'y'
+                        },
+                        {
+                            type: 'bar',
+                            label: 'Active Sessions',
+                            data: rcaChart.sessions,
+                            backgroundColor: 'rgba(34,197,94,0.28)',
+                            borderColor: '#22c55e',
+                            yAxisID: 'y1'
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    interaction: { mode: 'index', intersect: false },
+                    scales: {
+                        y: { beginAtZero: true, position: 'left', title: { display: true, text: 'CPU/Memory %' } },
+                        y1: { beginAtZero: true, position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Sessions' } }
+                    }
+                }
+            });
+        }
+    </script>
+</body>
+</html>

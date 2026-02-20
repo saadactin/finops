@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Oracle Cloud Registration</title>
+    <style>
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, sans-serif; background: #f4f7fb; color: #1f2937; }
+        .header { background: #0f4c75; color: #fff; padding: 16px 20px; display:flex; justify-content:space-between; align-items:center; }
+        .header a { color:#fff; text-decoration:none; font-weight:700; border:1px solid rgba(255,255,255,.4); padding:6px 10px; border-radius:8px; }
+        .container { max-width: 1400px; margin: 18px auto; padding: 0 14px 22px; }
+        .card { background:#fff; border:1px solid #d8e2ef; border-radius:10px; padding:14px; margin-bottom:12px; }
+        h2 { margin:0 0 10px; color:#0f4c75; font-size:18px; }
+        h3 { margin:0 0 8px; color:#334155; font-size:15px; }
+        .grid { display:grid; gap:10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+        label { display:block; font-size:11px; color:#64748b; text-transform:uppercase; font-weight:700; margin-bottom:4px; }
+        input, select, textarea, button { width:100%; box-sizing:border-box; border:1px solid #cbd5e1; border-radius:8px; padding:8px 10px; font-size:12px; }
+        button { width:auto; background:#0f4c75; color:#fff; border:0; font-weight:700; cursor:pointer; }
+        table { width:100%; border-collapse:collapse; min-width:760px; }
+        th, td { padding:9px; border-bottom:1px solid #e2e8f0; text-align:left; font-size:12px; }
+        th { background:#f8fafc; color:#475569; text-transform:uppercase; font-size:11px; letter-spacing:.3px; }
+        .msg { padding:10px; border-radius:8px; font-size:12px; margin-bottom:10px; }
+        .ok { background:#ecfdf5; color:#166534; border:1px solid #bbf7d0; }
+        .err { background:#fff1f2; color:#991b1b; border:1px solid #fecdd3; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div><strong>ActMon - Oracle Cloud Registration</strong></div>
+        <div>
+            <a href="{% url 'oracle_cloud_inventory' %}" style="margin-right:8px;">Oracle Inventory</a>
+            <a href="{% url 'dashboard' %}">Back Dashboard</a>
+        </div>
+    </div>
+    <div class="container">
+        {% if message %}<div class="msg ok">{{ message }}</div>{% endif %}
+        {% if error %}<div class="msg err">{{ error }}</div>{% endif %}
+
+        <div class="card">
+            <h2>1) Register Oracle Cloud Account</h2>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="register_account">
+                <div class="grid">
+                    <div><label>Account Name</label><input name="account_name" required></div>
+                    <div><label>Tenant Identifier</label><input name="tenant_identifier"></div>
+                    <div><label>Region</label><input name="region" placeholder="ap-mumbai-1"></div>
+                    <div><label>Environment</label><select name="environment"><option>Production</option><option>UAT</option><option selected>Development</option></select></div>
+                    <div><label>Auth Mode</label><input name="auth_mode" value="API Key"></div>
+                    <div><label>OCI User OCID</label><input name="oci_user_ocid" placeholder="ocid1.user..."></div>
+                    <div><label>OCI Fingerprint</label><input name="oci_fingerprint"></div>
+                    <div><label>OCI Private Key Path</label><input name="oci_private_key_path" placeholder="C:\\keys\\oci_api_key.pem"></div>
+                    <div><label>OCI Passphrase (Optional)</label><input name="oci_passphrase" type="password"></div>
+                </div>
+                <div style="margin-top:10px;">
+                    <label>OCI Private Key Content (Optional, used if key path is not provided)</label>
+                    <textarea name="oci_private_key_content" rows="4"></textarea>
+                </div>
+                <div style="margin-top:10px;">
+                    <label style="text-transform:none; font-size:12px;">
+                        <input type="checkbox" name="auto_discover_oracle" value="1" checked style="width:auto;"> Auto-discover tenancy, compartments, instances, and storage after save
+                    </label>
+                </div>
+                <div style="margin-top:10px;">
+                    <label>Notes</label>
+                    <textarea name="notes" rows="2"></textarea>
+                </div>
+                <div style="margin-top:10px;"><button type="submit">Register Account</button></div>
+            </form>
+        </div>
+
+        <div class="card">
+            <h2>2) Add Oracle Tenancy</h2>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="add_tenancy">
+                <div class="grid">
+                    <div>
+                        <label>Cloud Account</label>
+                        <select name="cloud_account_id" required>
+                            <option value="">Select account</option>
+                            {% for a in accounts %}
+                            <option value="{{ a.id }}">{{ a.account_name }} ({{ a.region|default:"-" }})</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div><label>Tenancy Name</label><input name="tenancy_name" required></div>
+                    <div><label>Tenancy OCID</label><input name="tenancy_ocid"></div>
+                    <div><label>Home Region</label><input name="home_region"></div>
+                </div>
+                <div style="margin-top:10px;">
+                    <label style="text-transform:none; font-size:12px;">
+                        <input type="checkbox" name="auto_discover_oracle" value="1" checked style="width:auto;"> Auto-discover compartments/resources for this tenancy
+                    </label>
+                </div>
+                <div style="margin-top:10px;"><button type="submit">Add Tenancy</button></div>
+            </form>
+        </div>
+
+        <div class="card">
+            <h2>3) Add Compartment</h2>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="add_compartment">
+                <div class="grid">
+                    <div>
+                        <label>Tenancy</label>
+                        <select name="tenancy_id" required>
+                            <option value="">Select tenancy</option>
+                            {% for t in tenancies %}
+                            <option value="{{ t.id }}">{{ t.tenancy_name }} ({{ t.cloud_account.account_name }})</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div><label>Compartment Name</label><input name="compartment_name" required></div>
+                    <div><label>Compartment OCID</label><input name="compartment_ocid"></div>
+                    <div><label>Parent Compartment</label><input name="parent_compartment" value="root"></div>
+                    <div><label>Lifecycle State</label><input name="lifecycle_state" value="ACTIVE"></div>
+                </div>
+                <div style="margin-top:10px;"><button type="submit">Add Compartment</button></div>
+            </form>
+        </div>
+
+        <div class="card">
+            <h2>0) Sync Discovery for Existing Account</h2>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="sync_account">
+                <div class="grid">
+                    <div>
+                        <label>Cloud Account</label>
+                        <select name="cloud_account_id" required>
+                            <option value="">Select account</option>
+                            {% for a in accounts %}
+                            <option value="{{ a.id }}">{{ a.account_name }} ({{ a.region|default:"-" }})</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                </div>
+                <div style="margin-top:10px;"><button type="submit">Run Auto Discovery</button></div>
+            </form>
+        </div>
+
+        <div class="card">
+            <h2>4) Add Resource (Instance / Storage)</h2>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="add_resource">
+                <div class="grid">
+                    <div>
+                        <label>Compartment</label>
+                        <select name="compartment_id" required>
+                            <option value="">Select compartment</option>
+                            {% for c in compartments %}
+                            <option value="{{ c.id }}">{{ c.compartment_name }} ({{ c.tenancy.tenancy_name }})</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label>Resource Type</label>
+                        <select name="resource_type">
+                            <option value="instance">Instance</option>
+                            <option value="storage">Storage</option>
+                            <option value="database">Database</option>
+                            <option value="networking">Networking</option>
+                            <option value="object_storage">Object Storage</option>
+                            <option value="other">Other</option>
+                        </select>
+                    </div>
+                    <div><label>Resource Name</label><input name="resource_name" required></div>
+                    <div><label>Resource OCID</label><input name="resource_ocid"></div>
+                    <div><label>State</label><input name="resource_state" value="RUNNING"></div>
+                    <div><label>Shape / Tier</label><input name="shape_or_tier"></div>
+                    <div><label>Size (GB)</label><input name="size_gb" type="number" step="0.1" min="0" value="0"></div>
+                </div>
+                <div style="margin-top:10px;"><button type="submit">Add Resource</button></div>
+            </form>
+        </div>
+    </div>
+</body>
+</html>

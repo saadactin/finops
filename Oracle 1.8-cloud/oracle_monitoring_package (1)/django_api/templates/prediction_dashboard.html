@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ActMon - ML Performance Predictions</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<style>
+:root {
+    --bg:#f4f7fb;
+    --card:#ffffff;
+    --text:#1b2a3a;
+    --muted:#6c7c8f;
+    --brand:#0e466f;
+    --accent:#117e7d;
+    --danger:#d93f36;
+    --warn:#c98a09;
+    --ok:#0f9f5a;
+    --line:#e1e8f0;
+    --shadow:0 8px 24px rgba(16,41,69,0.08);
+}
+
+body{
+    margin:0;
+    font-family:'Segoe UI',sans-serif;
+    background:var(--bg);
+    color:var(--text);
+}
+
+.header{
+    background:linear-gradient(120deg,var(--brand),var(--accent));
+    color:white;
+    padding:20px 30px;
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+}
+
+.header h1{margin:0;font-size:22px;}
+
+.container{
+    max-width:1500px;
+    margin:auto;
+    padding:20px;
+}
+
+.btn{
+    background:linear-gradient(120deg,var(--brand),var(--accent));
+    border:none;
+    color:white;
+    padding:10px 18px;
+    border-radius:8px;
+    cursor:pointer;
+    font-weight:600;
+    margin:15px 0;
+}
+
+.btn:disabled{
+    opacity:.6;
+    cursor:not-allowed;
+}
+
+/* KPI GRID */
+.grid{
+    display:grid;
+    grid-template-columns:repeat(auto-fit,minmax(200px,1fr));
+    gap:15px;
+}
+
+.card{
+    background:var(--card);
+    padding:18px;
+    border-radius:12px;
+    box-shadow:var(--shadow);
+}
+
+.card h3{
+    margin:0;
+    color:var(--muted);
+    font-size:13px;
+    text-transform:uppercase;
+}
+
+.value{
+    font-size:30px;
+    font-weight:700;
+    margin-top:8px;
+}
+
+/* STATUS COLORS */
+.danger{ color:var(--danger); }
+.warn{ color:var(--warn); }
+.ok{ color:var(--ok); }
+
+/* PANELS */
+.panel{
+    background:var(--card);
+    padding:20px;
+    margin-top:20px;
+    border-radius:14px;
+    box-shadow:var(--shadow);
+}
+
+.panel h2{
+    margin-top:0;
+    color:var(--brand);
+}
+
+/* ALERTS */
+.alert{
+    padding:12px;
+    border-left:5px solid;
+    margin-bottom:10px;
+    border-radius:6px;
+    font-size:13px;
+}
+
+.alert.high{
+    background:#fee2e2;
+    border-color:var(--danger);
+}
+
+.alert.medium{
+    background:#fef3c7;
+    border-color:var(--warn);
+}
+
+/* TABLE */
+table{
+    width:100%;
+    border-collapse:collapse;
+    font-size:12px;
+}
+
+th,td{
+    padding:10px;
+    border-bottom:1px solid var(--line);
+}
+
+th{
+    background:#f0f4f9;
+    text-transform:uppercase;
+    font-size:11px;
+    color:var(--muted);
+}
+
+/* LOADER */
+.loader{
+    border:4px solid #eee;
+    border-top:4px solid var(--brand);
+    border-radius:50%;
+    width:18px;
+    height:18px;
+    animation:spin 1s linear infinite;
+    display:inline-block;
+}
+
+@keyframes spin{
+    100%{transform:rotate(360deg);}
+}
+
+canvas{
+    max-height:400px;
+}
+</style>
+</head>
+<body>
+
+<div class="header">
+    <h1>🔮 ML Performance Forecast</h1>
+</div>
+
+<div class="container">
+
+<button id="predictBtn" class="btn" onclick="runPrediction()">🔄 Run Prediction</button>
+
+{% if data %}
+
+<!-- ================= KPI SECTION ================= -->
+<div class="grid">
+
+    <div class="card">
+        <h3>Total Snapshots</h3>
+        <div class="value">{{ data.summary.total_snapshots }}</div>
+    </div>
+
+    <div class="card">
+        <h3>Anomalies</h3>
+        <div class="value
+            {% if data.summary.anomalies_detected > 0 %}
+                danger
+            {% else %}
+                ok
+            {% endif %}">
+            {{ data.summary.anomalies_detected }}
+        </div>
+    </div>
+
+    <div class="card">
+        <h3>Avg Predicted CPU</h3>
+        <div class="value">
+            {{ data.summary.avg_predicted_cpu_pct|floatformat:1 }}%
+        </div>
+    </div>
+
+    <div class="card">
+        <h3>Max Forecast CPU</h3>
+        <div class="value
+            {% if data.summary.max_predicted_cpu_pct > 80 %}
+                danger
+            {% elif data.summary.max_predicted_cpu_pct > 60 %}
+                warn
+            {% else %}
+                ok
+            {% endif %}">
+            {{ data.summary.max_predicted_cpu_pct|floatformat:1 }}%
+        </div>
+    </div>
+
+</div>
+
+<!-- ================= MAIN CHART ================= -->
+<div class="panel">
+<h2>📊 Historical vs Forecast CPU</h2>
+<canvas id="cpuChart"></canvas>
+</div>
+
+<!-- ================= ALERTS ================= -->
+<div class="panel">
+<h2>🚨 Predicted Alerts</h2>
+
+{% if data.alerts %}
+    {% for alert in data.alerts %}
+        <div class="alert {{ alert.risk_level|lower }}">
+            <strong>+{{ alert.hour }}h → {{ alert.predicted_cpu_pct|floatformat:1 }}%</strong>
+            <br>SQL ID: {{ alert.sql_id }}
+        </div>
+    {% endfor %}
+{% else %}
+    <p class="ok">✅ No critical spikes predicted.</p>
+{% endif %}
+
+</div>
+
+<!-- ================= TOP OFFENDERS ================= -->
+<div class="panel">
+<h2>⚠️ Top SQL Offenders</h2>
+
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>SQL ID</th>
+<th>CPU %</th>
+<th>I/O</th>
+</tr>
+</thead>
+<tbody>
+
+{% for sql in data.top_offenders %}
+<tr>
+<td>{{ forloop.counter }}</td>
+<td>{{ sql.sql_id }}</td>
+<td>{{ sql.cpu_pct|floatformat:2 }}%</td>
+<td>{{ sql.elapsed_io|floatformat:0 }}</td>
+</tr>
+{% endfor %}
+
+</tbody>
+</table>
+</div>
+
+{% elif error %}
+
+<div class="panel">
+<h2>Error</h2>
+<p class="danger">{{ error }}</p>
+</div>
+
+{% else %}
+
+<p>No predictions available yet.</p>
+
+{% endif %}
+
+</div>
+
+<script>
+{% if data %}
+
+const historicalCPU = {{ data.historical.cpu_values|safe }};
+const forecastCPU = {{ data.predictions.cpu_forecast|safe }};
+const historicalLabels = {{ data.historical.timestamps|safe }};
+const futureLabels = Array.from({length: forecastCPU.length}, (_, i) => `+${i+1}h`);
+
+new Chart(document.getElementById('cpuChart'), {
+    type:'line',
+    data:{
+        labels:[...historicalLabels,...futureLabels],
+        datasets:[
+        {
+            label:'Historical',
+            data:[...historicalCPU,...Array(forecastCPU.length).fill(null)],
+            borderColor:'#0e466f',
+            backgroundColor:'rgba(14,70,111,0.1)',
+            tension:.3,
+            fill:true
+        },
+        {
+            label:'Forecast',
+            data:[...Array(historicalCPU.length).fill(null),...forecastCPU],
+            borderColor:'#d93f36',
+            borderDash:[6,6],
+            backgroundColor:'rgba(217,63,54,0.1)',
+            tension:.3,
+            fill:true
+        },
+        {
+            label:'Critical Threshold (80%)',
+            data:Array(historicalCPU.length+forecastCPU.length).fill(80),
+            borderColor:'#c98a09',
+            borderDash:[2,2],
+            pointRadius:0
+        }
+        ]
+    },
+    options:{
+        responsive:true,
+        interaction:{mode:'index',intersect:false},
+        plugins:{legend:{position:'top'}},
+        scales:{
+            y:{
+                beginAtZero:true,
+                title:{display:true,text:'CPU %'}
+            }
+        }
+    }
+});
+
+{% endif %}
+
+/* RUN PREDICTION */
+function runPrediction(){
+    const btn=document.getElementById("predictBtn");
+    btn.disabled=true;
+    btn.innerHTML='<span class="loader"></span> Running...';
+
+    fetch('/monitor/ml/run-prediction/',{
+        method:'POST',
+        headers:{'X-Requested-With':'XMLHttpRequest'}
+    })
+    .then(r=>r.json())
+    .then(()=>location.reload())
+    .catch(()=>{
+        alert("Prediction failed");
+        btn.disabled=false;
+        btn.innerHTML='🔄 Run Prediction';
+    });
+}
+</script>
+
+</body>
+</html>

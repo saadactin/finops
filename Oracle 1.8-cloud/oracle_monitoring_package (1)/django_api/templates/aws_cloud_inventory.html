@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - AWS Cloud Inventory</title>
+    <style>
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, sans-serif; background: #f4f7fb; color: #1f2937; }
+        .header { background: #0f4c75; color: #fff; padding: 16px 20px; display:flex; justify-content:space-between; align-items:center; }
+        .header a { color:#fff; text-decoration:none; font-weight:700; border:1px solid rgba(255,255,255,.4); padding:6px 10px; border-radius:8px; }
+        .container { max-width: 1500px; margin: 18px auto; padding: 0 14px 22px; }
+        .cards { display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:10px; margin-bottom:12px; }
+        .card { background:#fff; border:1px solid #d8e2ef; border-radius:10px; padding:12px; }
+        .card .k { font-size:11px; text-transform:uppercase; color:#64748b; font-weight:700; }
+        .card .v { margin-top:6px; font-size:24px; color:#0f4c75; font-weight:700; }
+        .panel { background:#fff; border:1px solid #d8e2ef; border-radius:10px; padding:12px; margin-bottom:10px; }
+        table { width:100%; border-collapse:collapse; margin-top:8px; min-width:900px; }
+        th, td { padding:9px; border-bottom:1px solid #e2e8f0; text-align:left; font-size:12px; }
+        th { background:#f8fafc; color:#475569; text-transform:uppercase; font-size:11px; letter-spacing:.3px; }
+        .type { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; }
+        .type.instance { background:#dbeafe; color:#1e3a8a; }
+        .type.storage { background:#dcfce7; color:#166534; }
+        .type.database { background:#ede9fe; color:#5b21b6; }
+        .type.networking { background:#fef3c7; color:#92400e; }
+        .type.object_storage { background:#cffafe; color:#155e75; }
+        .type.other { background:#e2e8f0; color:#334155; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div><strong>ActMon - AWS Cloud Inventory</strong></div>
+        <div>
+            <a href="{% url 'aws_cloud_cost_dashboard' %}" style="margin-right:8px;">AWS Cost</a>
+            <a href="{% url 'aws_cloud_register' %}" style="margin-right:8px;">Register AWS</a>
+            <a href="{% url 'dashboard' %}">Back Dashboard</a>
+        </div>
+    </div>
+    <div class="container">
+        <div class="cards">
+            <div class="card"><div class="k">Accounts</div><div class="v">{{ counts.accounts }}</div></div>
+            <div class="card"><div class="k">Regions</div><div class="v">{{ counts.regions }}</div></div>
+            <div class="card"><div class="k">Instances</div><div class="v">{{ counts.instances }}</div></div>
+            <div class="card"><div class="k">Storage</div><div class="v">{{ counts.storage }}</div></div>
+            <div class="card"><div class="k">Databases</div><div class="v">{{ counts.databases }}</div></div>
+            <div class="card"><div class="k">Networking</div><div class="v">{{ counts.networking }}</div></div>
+            <div class="card"><div class="k">Object Storage</div><div class="v">{{ counts.object_storage }}</div></div>
+            <div class="card"><div class="k">Other</div><div class="v">{{ counts.other }}</div></div>
+        </div>
+
+        <div class="panel">
+            <h3 style="margin:0;">Registered AWS Resources</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Account</th>
+                        <th>Region</th>
+                        <th>Service</th>
+                        <th>Type</th>
+                        <th>Name</th>
+                        <th>ID</th>
+                        <th>State</th>
+                        <th>Tier</th>
+                        <th>Size GB</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in resources %}
+                    <tr>
+                        <td>{{ r.cloud_account.account_name }}</td>
+                        <td>{{ r.region|default:"-" }}</td>
+                        <td>{{ r.service_name|default:"-" }}</td>
+                        <td><span class="type {{ r.resource_type }}">{{ r.resource_type }}</span></td>
+                        <td>{{ r.resource_name }}</td>
+                        <td>{{ r.resource_id|default:"-" }}</td>
+                        <td>{{ r.lifecycle_state|default:"-" }}</td>
+                        <td>{{ r.shape_or_tier|default:"-" }}</td>
+                        <td>{{ r.size_gb|floatformat:1 }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="9">No AWS resources discovered yet. Use Register/Sync page first.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</body>
+</html>

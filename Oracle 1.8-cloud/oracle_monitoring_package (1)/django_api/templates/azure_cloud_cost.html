@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Azure Cloud Cost Analysis</title>
+    <style>
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, sans-serif; background: #f4f7fb; color: #1f2937; }
+        .header { background: #0f4c75; color: #fff; padding: 16px 20px; display:flex; justify-content:space-between; align-items:center; }
+        .header a { color:#fff; text-decoration:none; font-weight:700; border:1px solid rgba(255,255,255,.4); padding:6px 10px; border-radius:8px; }
+        .container { max-width: 1500px; margin: 18px auto; padding: 0 14px 22px; }
+        .filters, .card { background:#fff; border:1px solid #d8e2ef; border-radius:10px; padding:12px; margin-bottom:12px; }
+        .filters { display:flex; gap:10px; align-items:end; flex-wrap:wrap; }
+        label { display:block; font-size:11px; color:#64748b; text-transform:uppercase; font-weight:700; margin-bottom:4px; }
+        select, button, input { border:1px solid #cbd5e1; border-radius:8px; padding:8px 10px; font-size:12px; }
+        button { background:#0f4c75; color:#fff; border:0; font-weight:700; cursor:pointer; }
+        .stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(200px,1fr)); gap:10px; }
+        .stat { border:1px solid #e2e8f0; border-radius:10px; padding:10px; background:#f8fbff; }
+        .k { font-size:11px; color:#64748b; text-transform:uppercase; font-weight:700; }
+        .v { margin-top:6px; font-size:26px; font-weight:700; color:#0f4c75; }
+        table { width:100%; border-collapse:collapse; min-width:900px; }
+        th, td { padding:9px; border-bottom:1px solid #e2e8f0; text-align:left; font-size:12px; }
+        th { background:#f8fafc; color:#475569; text-transform:uppercase; font-size:11px; letter-spacing:.3px; }
+        .type { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; }
+        .type.instance { background:#dbeafe; color:#1e3a8a; }
+        .type.storage { background:#dcfce7; color:#166534; }
+        .type.database { background:#ede9fe; color:#5b21b6; }
+        .type.networking { background:#fef3c7; color:#92400e; }
+        .type.object_storage { background:#cffafe; color:#155e75; }
+        .type.other { background:#e2e8f0; color:#334155; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div><strong>ActMon - Azure Cloud Cost Analysis (Estimated)</strong></div>
+        <div>
+            <a href="{% url 'azure_cloud_inventory' %}" style="margin-right:8px;">Azure Inventory</a>
+            <a href="{% url 'azure_cloud_register' %}" style="margin-right:8px;">Register Azure</a>
+            <a href="{% url 'dashboard' %}">Back Dashboard</a>
+        </div>
+    </div>
+
+    <div class="container">
+        <form class="filters" method="get">
+            <div>
+                <label>Cost Period</label>
+                <select name="cost_period">
+                    <option value="last_7_days" {% if cost_period_key == 'last_7_days' %}selected{% endif %}>Last 7 Days</option>
+                    <option value="last_30_days" {% if cost_period_key == 'last_30_days' %}selected{% endif %}>Last 30 Days</option>
+                    <option value="this_week" {% if cost_period_key == 'this_week' %}selected{% endif %}>This Week</option>
+                    <option value="this_month" {% if cost_period_key == 'this_month' %}selected{% endif %}>This Month</option>
+                    <option value="last_month" {% if cost_period_key == 'last_month' %}selected{% endif %}>Last Month</option>
+                    <option value="this_year" {% if cost_period_key == 'this_year' %}selected{% endif %}>This Year</option>
+                </select>
+            </div>
+            {% if selected_account_id %}<input type="hidden" name="account_id" value="{{ selected_account_id }}">{% endif %}
+            {% if selected_region %}<input type="hidden" name="region" value="{{ selected_region }}">{% endif %}
+            <div>
+                <label>Type Filter</label>
+                <select name="table_type">
+                    <option value="all" {% if table_type == 'all' %}selected{% endif %}>All</option>
+                    <option value="instance" {% if table_type == 'instance' %}selected{% endif %}>Instance</option>
+                    <option value="storage" {% if table_type == 'storage' %}selected{% endif %}>Storage</option>
+                    <option value="database" {% if table_type == 'database' %}selected{% endif %}>Database</option>
+                    <option value="networking" {% if table_type == 'networking' %}selected{% endif %}>Networking</option>
+                    <option value="object_storage" {% if table_type == 'object_storage' %}selected{% endif %}>Object Storage</option>
+                    <option value="other" {% if table_type == 'other' %}selected{% endif %}>Other</option>
+                </select>
+            </div>
+            <div>
+                <label>State Filter</label>
+                <select name="table_state">
+                    <option value="all" {% if table_state == 'all' %}selected{% endif %}>All</option>
+                    <option value="running" {% if table_state == 'running' %}selected{% endif %}>Running</option>
+                    <option value="stopped" {% if table_state == 'stopped' %}selected{% endif %}>Stopped</option>
+                </select>
+            </div>
+            <div>
+                <label>Cost Filter</label>
+                <select name="table_cost">
+                    <option value="all" {% if table_cost == 'all' %}selected{% endif %}>All</option>
+                    <option value="zero" {% if table_cost == 'zero' %}selected{% endif %}>Only $0</option>
+                    <option value="non_zero" {% if table_cost == 'non_zero' %}selected{% endif %}>Only > $0</option>
+                </select>
+            </div>
+            <div><button type="submit">Apply</button></div>
+            <div>
+                <a href="?auto_sync=1{% if selected_account_id %}&account_id={{ selected_account_id }}{% endif %}{% if selected_region %}&region={{ selected_region|urlencode }}{% endif %}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost %}&actual_cost=1{% endif %}" style="text-decoration:none;">
+                    <button type="button">Run Discovery Now</button>
+                </a>
+            </div>
+            <div>
+                <a href="?{% if selected_account_id %}account_id={{ selected_account_id }}&{% endif %}{% if selected_region %}region={{ selected_region|urlencode }}&{% endif %}cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}&actual_cost=1" style="text-decoration:none;">
+                    <button type="button">Fetch Actual Azure Cost</button>
+                </a>
+            </div>
+            <div>
+                <a href="?cost_period={{ cost_period_key }}&table_type=all&table_state=all&table_cost=all" style="text-decoration:none;">
+                    <button type="button">Reset Drilldown</button>
+                </a>
+            </div>
+        </form>
+
+        <div class="card">
+            <div style="font-size:12px; color:#64748b;">Selected Period: <strong>{{ cost_period_label }}</strong> ({{ cost_days }} day(s)).</div>
+            <div style="margin-top:6px; font-size:13px;">
+                <strong>Drilldown Path:</strong>
+                <a href="?cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}">All Azure Accounts</a>
+                {% if selected_account_id %}
+                / <a href="?account_id={{ selected_account_id }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}">{{ selected_account.account_name }}</a>
+                {% endif %}
+                {% if selected_region %}/ <strong>{{ selected_region }}</strong>{% endif %}
+            </div>
+        </div>
+
+        {% if sync_messages %}<div class="card" style="border-left:4px solid #16a34a;"><h3 style="margin-top:0;">Discovery Sync Result</h3><ul>{% for m in sync_messages %}<li>{{ m }}</li>{% endfor %}</ul></div>{% endif %}
+        {% if sync_errors %}<div class="card" style="border-left:4px solid #dc2626;"><h3 style="margin-top:0;">Discovery Sync Errors</h3><ul>{% for e in sync_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
+        {% if no_discovery_data %}<div class="card" style="border-left:4px solid #f59e0b;">No discovered Azure resources found for selected filter.</div>{% endif %}
+
+        <div class="card">
+            <div class="stats">
+                <div class="stat"><div class="k">Estimated Cost ({{ cost_period_label }})</div><div class="v">${{ period_total|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">Estimated Monthly Run Rate</div><div class="v">${{ total_monthly|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">Estimated Annual Run Rate</div><div class="v">${{ annual_run_rate|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">Resources Counted</div><div class="v">{{ resource_count }}</div></div>
+            </div>
+        </div>
+
+        {% if not selected_account_id %}
+        <div class="card">
+            <h3 style="margin-top:0;">Analysis of All Registered Azure Accounts</h3>
+            <table>
+                <thead><tr><th>Account</th><th>Estimated Monthly USD</th><th>Estimated {{ cost_period_label }} USD</th><th>Open</th></tr></thead>
+                <tbody>
+                    {% for a in top_accounts %}
+                    <tr><td>{{ a.name }}</td><td>${{ a.monthly_cost|floatformat:2 }}</td><td>${{ a.period_cost|floatformat:2 }}</td><td><a href="?account_id={{ a.id }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost %}&actual_cost=1{% endif %}">Open Regions</a></td></tr>
+                    {% empty %}<tr><td colspan="4">No Azure account data.</td></tr>{% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+
+        {% if selected_account_id and not selected_region %}
+        <div class="card">
+            <h3 style="margin-top:0;">Regions Under {{ selected_account.account_name }}</h3>
+            <table>
+                <thead><tr><th>Region</th><th>Estimated Monthly USD</th><th>Estimated {{ cost_period_label }} USD</th><th>Open</th></tr></thead>
+                <tbody>
+                    {% for r in top_regions %}
+                    <tr><td>{{ r.name }}</td><td>${{ r.monthly_cost|floatformat:2 }}</td><td>${{ r.period_cost|floatformat:2 }}</td><td><a href="?account_id={{ selected_account_id }}&region={{ r.name|urlencode }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost %}&actual_cost=1{% endif %}">Open Cost Details</a></td></tr>
+                    {% empty %}<tr><td colspan="4">No region data.</td></tr>{% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+
+        {% if selected_account_id and selected_region %}
+        <div class="card">
+            <h3 style="margin-top:0;">Region Cost Breakdown - {{ selected_region }}</h3>
+            <div class="stats">
+                <div class="stat"><div class="k">Instance ({{ cost_period_label }})</div><div class="v">${{ period_instance|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">Storage ({{ cost_period_label }})</div><div class="v">${{ period_storage|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">Database ({{ cost_period_label }})</div><div class="v">${{ period_database|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">Networking ({{ cost_period_label }})</div><div class="v">${{ period_networking|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">Object Storage ({{ cost_period_label }})</div><div class="v">${{ period_object_storage|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">Other ({{ cost_period_label }})</div><div class="v">${{ period_other|floatformat:2 }}</div></div>
+            </div>
+            <h4 style="margin:12px 0 6px;">Cost by Service</h4>
+            <table>
+                <thead><tr><th>Service</th><th>Estimated Monthly USD</th><th>Estimated {{ cost_period_label }} USD</th></tr></thead>
+                <tbody>{% for s in by_service_rows %}<tr><td>{{ s.name }}</td><td>${{ s.monthly_cost|floatformat:2 }}</td><td>${{ s.period_cost|floatformat:2 }}</td></tr>{% empty %}<tr><td colspan="3">No service-level data.</td></tr>{% endfor %}</tbody>
+            </table>
+            <h4 style="margin:12px 0 6px;">Cost by Resource Group</h4>
+            <table>
+                <thead><tr><th>Resource Group</th><th>Estimated Monthly USD</th><th>Estimated {{ cost_period_label }} USD</th></tr></thead>
+                <tbody>{% for g in by_group_rows %}<tr><td>{{ g.name }}</td><td>${{ g.monthly_cost|floatformat:2 }}</td><td>${{ g.period_cost|floatformat:2 }}</td></tr>{% empty %}<tr><td colspan="3">No resource-group cost data.</td></tr>{% endfor %}</tbody>
+            </table>
+            <h4 style="margin:12px 0 6px;">Stopped But Billed Instances</h4>
+            <table>
+                <thead><tr><th>Resource Group</th><th>Instance</th><th>State</th><th>Estimated Monthly USD</th></tr></thead>
+                <tbody>{% for row in stopped_billed_rows %}<tr><td>{{ row.resource.resource_group|default:"-" }}</td><td>{{ row.resource.resource_name }}</td><td>{{ row.resource.lifecycle_state }}</td><td>${{ row.monthly_cost|floatformat:2 }}</td></tr>{% empty %}<tr><td colspan="4">No stopped-but-billed instances.</td></tr>{% endfor %}</tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin-top:0;">Top Cost Drivers in {{ selected_region }}</h3>
+            <table>
+                <thead><tr><th>Type</th><th>Service</th><th>Resource Group</th><th>Resource</th><th>State</th><th>Tier</th><th>Estimated Monthly USD</th><th>Rate Source</th></tr></thead>
+                <tbody>
+                    {% for row in top_resources %}
+                    <tr><td><span class="type {{ row.resource.resource_type }}">{{ row.resource.resource_type }}</span></td><td>{{ row.resource.service_name|default:"-" }}</td><td>{{ row.resource.resource_group|default:"-" }}</td><td>{{ row.resource.resource_name }}</td><td>{{ row.resource.lifecycle_state|default:"-" }}</td><td>{{ row.resource.shape_or_tier|default:"-" }}</td><td>${{ row.monthly_cost|floatformat:2 }}</td><td>{{ row.cost_source }}</td></tr>
+                    {% empty %}<tr><td colspan="8">No resources available.</td></tr>{% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+
+        {% if actual_cost %}
+        <div class="card" style="border-left:4px solid #2563eb;">
+            <h3 style="margin-top:0;">Actual Azure Cost by Service{% if selected_region %} - {{ selected_region }}{% endif %}</h3>
+            <div style="font-size:12px; color:#64748b;">Window: {{ actual_cost_window|default:"-" }}</div>
+            <div class="stats">
+                <div class="stat"><div class="k">Actual Total ({{ actual_cost_currency }})</div><div class="v">{% if actual_cost_total != None %}{{ actual_cost_total|floatformat:2 }}{% else %}-{% endif %}</div></div>
+                <div class="stat"><div class="k">Services Reported</div><div class="v">{{ actual_cost_rows|length }}</div></div>
+            </div>
+            <table style="margin-top:10px;">
+                <thead><tr><th>Service</th><th>Region</th><th>Amount ({{ actual_cost_currency }})</th></tr></thead>
+                <tbody>{% for row in actual_cost_rows %}<tr><td>{{ row.service }}</td><td>{{ row.region }}</td><td>{{ row.amount|floatformat:2 }}</td></tr>{% empty %}<tr><td colspan="3">No actual cost rows returned.</td></tr>{% endfor %}</tbody>
+            </table>
+        </div>
+        {% endif %}
+        {% if actual_cost_errors %}<div class="card" style="border-left:4px solid #dc2626;"><h3 style="margin-top:0;">Actual Azure Cost Errors</h3><ul>{% for e in actual_cost_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
+    </div>
+</body>
+</html>

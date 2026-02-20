@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon SQL Server - {{ agent_name }}</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&display=swap');
+        body { margin:0; font-family:'Space Grotesk', sans-serif; background:#f3f7fc; color:#1f2a3a; }
+        .header { background:linear-gradient(120deg,#0f4c75,#138b86); color:#fff; padding:16px 22px; display:flex; justify-content:space-between; align-items:center; }
+        .header h1 { margin:0; font-size:22px; }
+        .header a { color:#fff; text-decoration:none; border:1px solid rgba(255,255,255,.45); padding:7px 10px; border-radius:8px; font-weight:700; }
+        .container { max-width:1550px; margin:16px auto; padding:0 14px 20px; }
+        .card { background:#fff; border:1px solid #dce6f2; border-radius:12px; padding:12px; margin-bottom:12px; overflow:auto; }
+        .controls { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+        .controls select { padding:8px 10px; border:1px solid #dce6f2; border-radius:8px; }
+        .grid { display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); }
+        .info { border:1px solid #e3ebf6; border-radius:8px; background:#f8fbff; padding:10px; }
+        .k { font-size:11px; text-transform:uppercase; color:#61758f; letter-spacing:.4px; }
+        .v { margin-top:4px; font-size:21px; font-weight:700; color:#0f4c75; }
+        .charts { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(420px,1fr)); }
+        table { width:100%; border-collapse:collapse; min-width:900px; }
+        th, td { padding:9px 8px; border-bottom:1px solid #edf2f7; text-align:left; font-size:12px; }
+        th { font-size:11px; text-transform:uppercase; color:#61758f; background:#f8fbff; letter-spacing:.45px; }
+        .chip { display:inline-block; margin-left:8px; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700; }
+        .chip.healthy { background:#dcfce7; color:#166534; }
+        .chip.warning { background:#fef3c7; color:#92400e; }
+        .chip.critical { background:#fee2e2; color:#991b1b; }
+        .improve-list { margin:0; padding-left:18px; }
+        a { color:#1d4ed8; text-decoration:none; font-weight:700; }
+        a:hover { text-decoration:underline; }
+        .subtle { font-size:12px; color:#64748b; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <h1>ActMon SQL Server Agent - {{ agent_name }}</h1>
+            <div style="font-size:12px;opacity:.9;">SQL Server specific monitoring sections</div>
+        </div>
+        <div>
+            <a href="{% url 'sqlserver_dashboard' %}" style="margin-right:8px;">Back</a>
+            <a href="{% url 'logout' %}">Logout</a>
+        </div>
+    </div>
+
+    <div class="container">
+        {% if error %}
+        <div class="card">{{ error }}</div>
+        {% else %}
+        <div class="card controls">
+            <label>Time Range</label>
+            <select onchange="window.location.href='?hours=' + this.value">
+                {% for opt in time_options %}
+                <option value="{{ opt }}" {% if opt == hours %}selected{% endif %}>
+                    {% if opt == 1 %}Last Hour{% elif opt == 6 %}Last 6 Hours{% elif opt == 24 %}Last 24 Hours{% elif opt == 168 %}Last 7 Days{% endif %}
+                </option>
+                {% endfor %}
+            </select>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0;">1) Database Overview <span class="chip {{ section_status.db_overview }}">{{ section_status.db_overview|upper }}</span></h3>
+            <div class="grid" style="margin-top:8px;">
+                <div class="info"><div class="k">Instance Name</div><div class="v">{{ latest_snapshot.db_overview.instance_name|default:"-" }}</div></div>
+                <div class="info"><div class="k">Version</div><div class="v">{{ latest_snapshot.db_overview.product_version|default:"-" }}</div></div>
+                <div class="info"><div class="k">Edition</div><div class="v">{{ latest_snapshot.db_overview.edition|default:"-" }}</div></div>
+                <div class="info"><div class="k">SQL Start Time</div><div class="v">{{ latest_snapshot.db_overview.sqlserver_start_time|default:"-" }}</div></div>
+                <div class="info"><div class="k">Uptime</div><div class="v">{{ latest_snapshot.db_overview.uptime|default:"-" }}</div></div>
+                <div class="info"><div class="k">Database Count</div><div class="v">{{ latest_snapshot.db_overview.database_count|default_if_none:0 }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0;">2) Resource Utilization <span class="chip {{ section_status.resource }}">{{ section_status.resource|upper }}</span></h3>
+            <div class="grid" style="margin-top:8px;">
+                <div class="info"><div class="k">Host CPU %</div><div class="v">{{ latest_snapshot.resource_utilization.host_cpu_usage_pct|default_if_none:0|floatformat:2 }}</div></div>
+                <div class="info"><div class="k">DB CPU %</div><div class="v">{{ latest_snapshot.resource_utilization.db_cpu_pct|default_if_none:0|floatformat:2 }}</div></div>
+                <div class="info"><div class="k">Host Memory %</div><div class="v">{{ latest_snapshot.resource_utilization.memory_pct|default_if_none:0|floatformat:2 }}</div></div>
+                <div class="info"><div class="k">Logical Reads/sec</div><div class="v">{{ latest_snapshot.resource_utilization.logical_reads_sec|default_if_none:0 }}</div></div>
+                <div class="info"><div class="k">SQL Total Memory KB</div><div class="v">{{ latest_snapshot.resource_utilization.sql_total_memory_kb|default_if_none:0 }}</div></div>
+                <div class="info"><div class="k">Page Life Expectancy</div><div class="v">{{ latest_snapshot.resource_utilization.page_life_expectancy|default_if_none:0 }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0;">3) Session Activity Monitoring <span class="chip {{ section_status.session }}">{{ section_status.session|upper }}</span></h3>
+            <div class="grid" style="margin-top:8px;">
+                <div class="info"><div class="k">Total Sessions</div><div class="v">{{ latest_snapshot.session_activity.total_sessions|default_if_none:0 }}</div></div>
+                <div class="info"><div class="k">Active Requests</div><div class="v">{{ latest_snapshot.session_activity.active_sessions|default_if_none:0 }}</div></div>
+                <div class="info"><div class="k">Sleeping Sessions</div><div class="v">{{ latest_snapshot.session_activity.inactive_sessions|default_if_none:0 }}</div></div>
+                <div class="info"><div class="k">Blocked Sessions</div><div class="v">{{ latest_snapshot.session_activity.blocked_sessions|default_if_none:0 }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0;">4) SQL Performance <span class="chip {{ section_status.sql }}">{{ section_status.sql|upper }}</span></h3>
+            <table style="margin-top:8px;">
+                <thead><tr><th>SQL ID</th><th>Schema</th><th>Module</th><th>CPU Delta</th><th>Elapsed Delta</th><th>Execs</th></tr></thead>
+                <tbody>
+                    {% for s in top_sql %}
+                    <tr>
+                        <td><a href="{% url 'sql_detail' s.sql_id %}?agent={{ agent_name|urlencode }}&hours={{ hours }}">{{ s.sql_id }}</a></td>
+                        <td>{{ s.parsing_schema_name|default:"-" }}</td>
+                        <td>{{ s.module|default:"-" }}</td>
+                        <td>{{ s.cpu_time_delta }}</td>
+                        <td>{{ s.elapsed_time_delta }}</td>
+                        <td>{{ s.executions_delta }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="6">No SQL rows in selected period.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0;">5) Tablespace & Storage (SQL Server DB/Files) <span class="chip {{ section_status.storage }}">{{ section_status.storage|upper }}</span></h3>
+            <table style="margin-top:8px;">
+                <thead><tr><th>Database</th><th>Total MB</th></tr></thead>
+                <tbody>
+                    {% for d in latest_snapshot.storage.databases %}
+                    <tr><td>{{ d.database_name }}</td><td>{{ d.total_mb|floatformat:2 }}</td></tr>
+                    {% empty %}
+                    <tr><td colspan="2">No DB size rows available.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            <table style="margin-top:8px;">
+                <thead><tr><th>Database</th><th>File Type</th><th>File MB</th></tr></thead>
+                <tbody>
+                    {% for f in latest_snapshot.storage.files %}
+                    <tr><td>{{ f.database_name }}</td><td>{{ f.file_type }}</td><td>{{ f.size_mb|floatformat:2 }}</td></tr>
+                    {% empty %}
+                    <tr><td colspan="3">No file rows available.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0;">7) Wait Event Focus <span class="chip {{ section_status.sql }}">{{ section_status.sql|upper }}</span></h3>
+            <table style="margin-top:8px;">
+                <thead><tr><th>Event</th><th>Waiting Sessions</th><th>Unique SQL IDs</th></tr></thead>
+                <tbody>
+                    {% for w in top_waits %}
+                    <tr><td>{{ w.event }}</td><td>{{ w.total_sessions }}</td><td>{{ w.unique_sql }}</td></tr>
+                    {% empty %}
+                    <tr><td colspan="3">No wait rows in selected period.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0;">6) Data Guard Equivalent (Always On) <span class="chip {{ section_status.dataguard }}">{{ section_status.dataguard|upper }}</span></h3>
+            <table style="margin-top:8px;">
+                <thead><tr><th>AG Group</th><th>Role</th><th>Sync Health</th></tr></thead>
+                <tbody>
+                    {% for g in latest_snapshot.dataguard.always_on_groups %}
+                    <tr><td>{{ g.group_name }}</td><td>{{ g.role }}</td><td>{{ g.sync_health }}</td></tr>
+                    {% empty %}
+                    <tr><td colspan="3">Always On not configured or no permission.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0;">7) Locks & Contention <span class="chip {{ section_status.locks }}">{{ section_status.locks|upper }}</span></h3>
+            <div class="grid" style="margin-top:8px;">
+                <div class="info"><div class="k">Current Locks</div><div class="v">{{ latest_snapshot.locks_contention.current_locks|default_if_none:0 }}</div></div>
+                <div class="info"><div class="k">Blocking Locks</div><div class="v">{{ latest_snapshot.locks_contention.blocking_locks|default_if_none:0 }}</div></div>
+            </div>
+            <table style="margin-top:8px;">
+                <thead><tr><th>Session</th><th>Blocking Session</th><th>Wait Type</th><th>Wait ms</th><th>Database</th></tr></thead>
+                <tbody>
+                    {% for b in latest_snapshot.locks_contention.blocking_tree %}
+                    <tr><td>{{ b.session_id }}</td><td>{{ b.blocking_session_id }}</td><td>{{ b.wait_type }}</td><td>{{ b.wait_time_ms }}</td><td>{{ b.database_name }}</td></tr>
+                    {% empty %}
+                    <tr><td colspan="5">No current blocking chain rows.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0;">8) Background Process Monitoring (SQL Services) <span class="chip {{ section_status.background }}">{{ section_status.background|upper }}</span></h3>
+            <table style="margin-top:8px;">
+                <thead><tr><th>Service</th><th>Status</th><th>Startup Type</th><th>Last Startup</th></tr></thead>
+                <tbody>
+                    {% for s in latest_snapshot.background_process.services %}
+                    <tr><td>{{ s.name }}</td><td>{{ s.status }}</td><td>{{ s.startup_type }}</td><td>{{ s.last_startup_time|default:"-" }}</td></tr>
+                    {% empty %}
+                    <tr><td colspan="4">No SQL service rows available.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0;">9) Redo & Archive Equivalent (Transaction Log) <span class="chip {{ section_status.redo }}">{{ section_status.redo|upper }}</span></h3>
+            <table style="margin-top:8px;">
+                <thead><tr><th>Database</th><th>Log Size MB</th><th>Log Used %</th><th>Status</th></tr></thead>
+                <tbody>
+                    {% for l in latest_snapshot.redo_archive.log_space %}
+                    <tr><td>{{ l.database_name }}</td><td>{{ l.log_size_mb|floatformat:2 }}</td><td>{{ l.log_used_pct|floatformat:2 }}</td><td>{{ l.status }}</td></tr>
+                    {% empty %}
+                    <tr><td colspan="4">No transaction log usage rows available.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0;">10) Backup Monitoring (SQL Server) <span class="chip {{ section_status.backup }}">{{ section_status.backup|upper }}</span></h3>
+            <div class="grid" style="margin-top:8px;">
+                <div class="info"><div class="k">Last Backup DB</div><div class="v">{{ latest_snapshot.backup_sqlserver.last_backup_db|default:"-" }}</div></div>
+                <div class="info"><div class="k">Backup Type</div><div class="v">{{ latest_snapshot.backup_sqlserver.last_backup_type|default:"-" }}</div></div>
+                <div class="info"><div class="k">Backup Start</div><div class="v">{{ latest_snapshot.backup_sqlserver.last_backup_start|default:"-" }}</div></div>
+                <div class="info"><div class="k">Backup End</div><div class="v">{{ latest_snapshot.backup_sqlserver.last_backup_end|default:"-" }}</div></div>
+                <div class="info"><div class="k">Backup Size Bytes</div><div class="v">{{ latest_snapshot.backup_sqlserver.last_backup_size_bytes|default_if_none:0 }}</div></div>
+                <div class="info"><div class="k">Backup Status</div><div class="v">{{ latest_snapshot.backup_sqlserver.last_backup_status|default:"-" }}</div></div>
+            </div>
+            <div class="subtle" style="margin-top:6px;">SQL Server backups are sourced from `msdb.dbo.backupset` (not RMAN).</div>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0;">11) Security Monitoring <span class="chip {{ section_status.security }}">{{ section_status.security|upper }}</span></h3>
+            <div class="grid" style="margin-top:8px;">
+                <div class="info"><div class="k">Disabled Logins</div><div class="v">{{ latest_snapshot.security.disabled_logins|default_if_none:0 }}</div></div>
+                <div class="info"><div class="k">No Policy Logins</div><div class="v">{{ latest_snapshot.security.no_policy_logins|default_if_none:0 }}</div></div>
+                <div class="info"><div class="k">Failed Login (24h)</div><div class="v">{{ latest_snapshot.security.failed_login_24h|default_if_none:0 }}</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0;">12) Alerts & Incidents <span class="chip {{ section_status.alerts }}">{{ section_status.alerts|upper }}</span></h3>
+            <table style="margin-top:8px;">
+                <thead><tr><th>Recent Alert</th></tr></thead>
+                <tbody>
+                    {% for a in latest_snapshot.alerts.recent_alerts %}
+                    <tr><td>{{ a }}</td></tr>
+                    {% empty %}
+                    <tr><td>No SQL Server alerts in latest sample.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0;">Performance Charts</h3>
+            <div class="charts" style="margin-top:8px;">
+                <div><canvas id="dbCpuChart"></canvas></div>
+                <div><canvas id="sessChart"></canvas></div>
+                <div><canvas id="hostCpuChart"></canvas></div>
+                <div><canvas id="readsChart"></canvas></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0;">What Can Be Improved</h3>
+            <ul class="improve-list" style="margin-top:8px;">
+                {% for i in health_improvements %}
+                <li>{{ i }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+    </div>
+
+    <script>
+        const chartData = {{ chart_data|safe|default:"{}" }};
+        if (chartData.timestamps && chartData.timestamps.length) {
+            const drill = (idx, metric) => {
+                if (!chartData.timestamps_iso || !chartData.timestamps_iso[idx]) return;
+                const at = chartData.timestamps_iso[idx];
+                const metricId = chartData.metric_ids && chartData.metric_ids[idx] ? chartData.metric_ids[idx] : '';
+                const url = `/monitor/agent/${encodeURIComponent("{{ agent_name|escapejs }}")}/drilldown/?metric=${encodeURIComponent(metric)}&at=${encodeURIComponent(at)}&metric_id=${encodeURIComponent(metricId)}&minutes=10`;
+                window.location.href = url;
+            };
+            const common = { responsive: true, scales: { y: { beginAtZero: true } } };
+            new Chart(document.getElementById('dbCpuChart'), {
+                type:'line',
+                data:{ labels:chartData.timestamps, datasets:[{ label:'DB CPU %', data:chartData.db_cpu, borderColor:'#0f4c75', fill:false, tension:.2 }] },
+                options: { ...common, onClick: (e, el) => { if (el.length) drill(el[0].index, 'db_cpu'); } }
+            });
+            new Chart(document.getElementById('sessChart'), {
+                type:'bar',
+                data:{ labels:chartData.timestamps, datasets:[{ label:'Active Sessions', data:chartData.sessions, backgroundColor:'#22c55e' }] },
+                options: { ...common, onClick: (e, el) => { if (el.length) drill(el[0].index, 'active_sessions'); } }
+            });
+            new Chart(document.getElementById('hostCpuChart'), {
+                type:'line',
+                data:{ labels:chartData.timestamps, datasets:[{ label:'Host CPU %', data:chartData.host_cpu, borderColor:'#2563eb', fill:false, tension:.2 }] },
+                options: { ...common, onClick: (e, el) => { if (el.length) drill(el[0].index, 'host_cpu'); } }
+            });
+            new Chart(document.getElementById('readsChart'), {
+                type:'line',
+                data:{ labels:chartData.timestamps, datasets:[{ label:'Logical Reads (M)', data:chartData.reads_m, borderColor:'#9333ea', fill:false, tension:.2 }] },
+                options: { ...common, onClick: (e, el) => { if (el.length) drill(el[0].index, 'logical_reads'); } }
+            });
+        }
+    </script>
+</body>
+</html>

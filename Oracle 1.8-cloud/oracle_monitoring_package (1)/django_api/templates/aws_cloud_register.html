@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - AWS Cloud Registration</title>
+    <style>
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, sans-serif; background: #f4f7fb; color: #1f2937; }
+        .header { background: #0f4c75; color: #fff; padding: 16px 20px; display:flex; justify-content:space-between; align-items:center; }
+        .header a { color:#fff; text-decoration:none; font-weight:700; border:1px solid rgba(255,255,255,.4); padding:6px 10px; border-radius:8px; }
+        .container { max-width: 1200px; margin: 18px auto; padding: 0 14px 22px; }
+        .card { background:#fff; border:1px solid #d8e2ef; border-radius:10px; padding:14px; margin-bottom:12px; }
+        .grid { display:grid; gap:10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+        label { display:block; font-size:11px; color:#64748b; text-transform:uppercase; font-weight:700; margin-bottom:4px; }
+        input, select, textarea, button { width:100%; box-sizing:border-box; border:1px solid #cbd5e1; border-radius:8px; padding:8px 10px; font-size:12px; }
+        button { width:auto; background:#0f4c75; color:#fff; border:0; font-weight:700; cursor:pointer; }
+        .msg { padding:10px; border-radius:8px; font-size:12px; margin-bottom:10px; }
+        .ok { background:#ecfdf5; color:#166534; border:1px solid #bbf7d0; }
+        .err { background:#fff1f2; color:#991b1b; border:1px solid #fecdd3; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div><strong>ActMon - AWS Cloud Registration</strong></div>
+        <div>
+            <a href="{% url 'aws_cloud_inventory' %}" style="margin-right:8px;">AWS Inventory</a>
+            <a href="{% url 'aws_cloud_cost_dashboard' %}" style="margin-right:8px;">AWS Cost</a>
+            <a href="{% url 'dashboard' %}">Back Dashboard</a>
+        </div>
+    </div>
+    <div class="container">
+        {% if message %}<div class="msg ok">{{ message }}</div>{% endif %}
+        {% if error %}<div class="msg err">{{ error }}</div>{% endif %}
+
+        <div class="card">
+            <h2 style="margin:0 0 10px; color:#0f4c75;">1) Register AWS Account</h2>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="register_account">
+                <div class="grid">
+                    <div><label>Account Name</label><input name="account_name" required></div>
+                    <div><label>Default Region</label><input name="region" value="us-east-1"></div>
+                    <div><label>Environment</label><select name="environment"><option>Production</option><option>UAT</option><option selected>Development</option></select></div>
+                    <div><label>Auth Mode</label><input name="auth_mode" value="Access Key"></div>
+                    <div><label>AWS Access Key ID</label><input name="aws_access_key_id" required></div>
+                    <div><label>AWS Secret Access Key</label><input name="aws_secret_access_key" type="password" required></div>
+                </div>
+                <div style="margin-top:10px;">
+                    <label>AWS Session Token (Optional)</label>
+                    <textarea name="aws_session_token" rows="2"></textarea>
+                </div>
+                <div style="margin-top:10px;">
+                    <label style="text-transform:none; font-size:12px;">
+                        <input type="checkbox" name="auto_discover_aws" value="1" checked style="width:auto;"> Auto-discover regions and resources after save
+                    </label>
+                </div>
+                <div style="margin-top:10px;">
+                    <label>Notes</label>
+                    <textarea name="notes" rows="2"></textarea>
+                </div>
+                <div style="margin-top:10px;"><button type="submit">Register AWS Account</button></div>
+            </form>
+        </div>
+
+        <div class="card">
+            <h2 style="margin:0 0 10px; color:#0f4c75;">2) Sync Existing AWS Account</h2>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="sync_account">
+                <div class="grid">
+                    <div>
+                        <label>Cloud Account</label>
+                        <select name="cloud_account_id" required>
+                            <option value="">Select account</option>
+                            {% for a in accounts %}
+                            <option value="{{ a.id }}">{{ a.account_name }} ({{ a.region|default:"us-east-1" }})</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                </div>
+                <div style="margin-top:10px;"><button type="submit">Run AWS Discovery</button></div>
+            </form>
+        </div>
+
+        <div class="card">
+            <h2 style="margin:0 0 10px; color:#0f4c75;">3) Update AWS Credentials</h2>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="update_account_credentials">
+                <div class="grid">
+                    <div>
+                        <label>Cloud Account</label>
+                        <select name="cloud_account_id" required>
+                            <option value="">Select account</option>
+                            {% for a in accounts %}
+                            <option value="{{ a.id }}">{{ a.account_name }} ({{ a.region|default:"us-east-1" }})</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div><label>Account Name (optional update)</label><input name="account_name"></div>
+                    <div><label>Default Region</label><input name="region" placeholder="us-east-1"></div>
+                    <div><label>Environment</label><select name="environment"><option>Production</option><option>UAT</option><option selected>Development</option></select></div>
+                    <div><label>Auth Mode</label><input name="auth_mode" value="Access Key"></div>
+                    <div><label>AWS Access Key ID</label><input name="aws_access_key_id"></div>
+                    <div><label>AWS Secret Access Key</label><input name="aws_secret_access_key" type="password"></div>
+                    <div><label>Status</label><select name="is_active"><option value="1" selected>Active</option><option value="0">Inactive</option></select></div>
+                </div>
+                <div style="margin-top:10px;">
+                    <label>AWS Session Token (Optional)</label>
+                    <textarea name="aws_session_token" rows="2"></textarea>
+                </div>
+                <div style="margin-top:10px;">
+                    <label>Notes</label>
+                    <textarea name="notes" rows="2"></textarea>
+                </div>
+                <div style="margin-top:10px;">
+                    <label style="text-transform:none; font-size:12px;">
+                        <input type="checkbox" name="auto_discover_aws" value="1" checked style="width:auto;"> Save and auto-discover now
+                    </label>
+                </div>
+                <div style="margin-top:10px;"><button type="submit">Update Credentials</button></div>
+            </form>
+        </div>
+
+        <div class="card" style="border-left:4px solid #dc2626;">
+            <h2 style="margin:0 0 10px; color:#991b1b;">0) Delete Existing AWS Account Records</h2>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="delete_account">
+                <div class="grid">
+                    <div>
+                        <label>Cloud Account</label>
+                        <select name="cloud_account_id" required>
+                            <option value="">Select account</option>
+                            {% for a in accounts %}
+                            <option value="{{ a.id }}">{{ a.account_name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label>Type DELETE to Confirm</label>
+                        <input name="confirm_text" placeholder="DELETE" required>
+                    </div>
+                </div>
+                <div style="margin-top:10px;"><button type="submit" style="background:#dc2626;">Delete Account Records</button></div>
+            </form>
+        </div>
+    </div>
+</body>
+</html>

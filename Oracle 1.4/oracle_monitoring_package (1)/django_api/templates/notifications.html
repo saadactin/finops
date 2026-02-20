@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Notifications</title>
+    <style>
+        body { font-family: Segoe UI, Tahoma, Geneva, Verdana, sans-serif; margin: 0; background: #f5f7fb; color: #1f2937; }
+        .container { max-width: 1200px; margin: 24px auto; padding: 0 16px; }
+        .card { background: #fff; border-radius: 8px; box-shadow: 0 1px 8px rgba(0,0,0,.08); padding: 14px; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { border-bottom: 1px solid #eef2f7; padding: 10px; text-align: left; font-size: 12px; }
+        th { background: #f8fbff; }
+        .Critical { color: #b91c1c; font-weight: 700; }
+        .Warning { color: #92400e; font-weight: 700; }
+        .Info { color: #1d4ed8; font-weight: 700; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div style="margin-bottom:12px;"><a href="{% url 'dashboard' %}">Back to Dashboard</a></div>
+        <div class="card">
+            <h3 style="margin-top:0;">Web Notifications</h3>
+            <table>
+                <thead>
+                    <tr><th>Time</th><th>Agent</th><th>Severity</th><th>Title</th><th>Message</th></tr>
+                </thead>
+                <tbody>
+                    {% for n in rows %}
+                    <tr>
+                        <td>{{ n.created_at|date:"Y-m-d H:i:s" }}</td>
+                        <td>{{ n.agent.agent_name }}</td>
+                        <td class="{{ n.severity }}">{{ n.severity }}</td>
+                        <td>{{ n.title }}</td>
+                        <td>{{ n.message }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="5">No notifications.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</body>
+</html>

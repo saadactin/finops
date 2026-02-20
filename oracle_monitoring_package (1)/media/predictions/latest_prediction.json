@@ -1,0 +1,197 @@
+{
+  "summary": {
+    "timestamp": "2026-02-17T22:48:06.584071",
+    "total_snapshots": 15,
+    "anomalies_detected": 2,
+    "future_alerts": 0,
+    "avg_predicted_cpu_pct": 47.03410580203421,
+    "max_predicted_cpu_pct": 52.48328565183289,
+    "top_sql_id": "ggx3crc4qknzy",
+    "top_sql_cpu_pct": 89.35433772803647,
+    "risk_level": "MEDIUM"
+  },
+  "historical": {
+    "timestamps": [
+      "2026-02-16 17:00",
+      "2026-02-16 18:00",
+      "2026-02-16 21:00",
+      "2026-02-16 22:00",
+      "2026-02-17 04:00",
+      "2026-02-17 05:00",
+      "2026-02-17 06:00",
+      "2026-02-17 07:00",
+      "2026-02-17 08:00",
+      "2026-02-17 09:00",
+      "2026-02-17 10:00",
+      "2026-02-17 11:00",
+      "2026-02-17 12:00",
+      "2026-02-17 16:00",
+      "2026-02-17 17:00"
+    ],
+    "cpu_values": [
+      62.33836337709482,
+      8.28008904131775,
+      1.9598013711349238,
+      8.08075413356056,
+      27.63946005814914,
+      4.55128507268766,
+      66.95921480185298,
+      177.09516546234346,
+      0.0008277492109615177,
+      0.002913975592268511,
+      33.55488221962385,
+      49.863190040314706,
+      56.747211810007414,
+      33.68025786279317,
+      6.715041821808413
+    ],
+    "io_values": [
+      45708408689.0,
+      6105493747.0,
+      1442981589.0,
+      5931722619.0,
+      20370194528.0,
+      3369195535.0,
+      48887476076.0,
+      129820283203.0,
+      658653.0,
+      2492943.0,
+      24839075526.0,
+      36691569766.0,
+      41764880980.0,
+      24741734293.0,
+      4972507536.0
+    ],
+    "anomaly_indices": [
+      13,
+      14
+    ]
+  },
+  "predictions": {
+    "cpu_forecast": [
+      41.584925952235544,
+      42.05876767830499,
+      42.53260940437444,
+      43.006451130443885,
+      43.480292856513344,
+      43.95413458258279,
+      44.427976308652234,
+      44.901818034721686,
+      45.37565976079114,
+      45.84950148686058,
+      46.32334321293004,
+      46.797184938999486,
+      47.27102666506894,
+      47.74486839113839,
+      48.218710117207834,
+      48.69255184327729,
+      49.166393569346745,
+      49.64023529541619,
+      50.11407702148565,
+      50.58791874755509,
+      51.06176047362454,
+      51.535602199694,
+      52.009443925763456,
+      52.48328565183289
+    ],
+    "io_forecast": [
+      30570483311.27781,
+      30921517896.680664,
+      31272552482.083515,
+      31623587067.48637,
+      31974621652.88922,
+      32325656238.292076,
+      32676690823.694927,
+      33027725409.09778,
+      33378759994.500633,
+      33729794579.90349,
+      34080829165.306343,
+      34431863750.7092,
+      34782898336.11205,
+      35133932921.5149,
+      35484967506.91775,
+      35836002092.3206,
+      36187036677.72346,
+      36538071263.12631,
+      36889105848.52917,
+      37240140433.932014,
+      37591175019.33487,
+      37942209604.737724,
+      38293244190.14058,
+      38644278775.543434
+    ]
+  },
+  "top_offenders": [
+    {
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "elapsed_cpu": 65046025777.0,
+      "elapsed_io": 66609345669.0,
+      "cpu_pct": 89.35433772803647
+    },
+    {
+      "sql_id": "6a2dsfrn8sz65",
+      "sql_text": "SELECT /*+ ORDERED INDEX (WIASP WF_ITEM_ACTIVITY_STATUSES_N1) */ WIASP.ROWID ROW_ID FROM WF_ITEM_ACTIVITY_STATUSES WIASP, WF_ITEMS WI, WF_PROCESS_ACTIVITIES WPAP, WF_ACTIVITIES WAP WHERE WIASP.PROCESS_ACTIVITY = WPAP.INSTANCE_ID AND WPAP.ACTIVITY_ITEM_TYPE = WAP.ITEM_TYPE AND WPAP.ACTIVITY_NAME = WAP.NAME AND WIASP.ITEM_TYPE = WI.ITEM_TYPE AND WIASP.ITEM_KEY = WI.ITEM_KEY AND WI.BEGIN_DATE >= WAP.BEGIN_DATE AND WI.BEGIN_DATE < NVL(WAP.END_DATE, WI.BEGIN_DATE+1) AND WAP.TYPE = 'PROCESS' AND WIASP.ACTIVITY_STATUS = 'ACTIVE' AND NOT EXISTS (SELECT /*+ unnest hash_aj leading(WIASC)                    index (WIASC WF_ITEM_ACTIVITY_STATUSES_N1) */ NULL FROM WF_ITEM_ACTIVITY_STATUSES WIASC, WF_PROCESS_ACTIVITIES WPAC WHERE WAP.ITEM_TYPE = WPAC.PROCESS_ITEM_TYPE AND WAP.NAME = WPAC.PROCESS_NAME AND WAP.VERSION = WPAC.PROCESS_VERSION AND WPAC.INSTANCE_ID = WIASC.PROCESS_ACTIVITY AND WIASC.ITEM_TYPE = DECODE(WAP.DIRECTION, WAP.DIRECTION, WI.ITEM_TYPE, WI.ITEM_TYPE) AND WIASC.ITEM_KEY = WI.ITEM_K",
+      "elapsed_cpu": 64895364284.0,
+      "elapsed_io": 66457341138.0,
+      "cpu_pct": 89.1473726172965
+    },
+    {
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "elapsed_cpu": 59062623217.0,
+      "elapsed_io": 59305959955.0,
+      "cpu_pct": 81.13488132432047
+    },
+    {
+      "sql_id": "dsphq1qsnymv8",
+      "sql_text": "BEGIN WF_EVENT_OJMSTEXT_QH.DEQUEUE(:1, :2, :3); END;",
+      "elapsed_cpu": 44295408857.0,
+      "elapsed_io": 44185056422.0,
+      "cpu_pct": 60.84901999053973
+    },
+    {
+      "sql_id": "4tqwxvm1cbr8v",
+      "sql_text": "select  /*+ FIRST_ROWS(1) */  tab.rowid, tab.msgid, tab.corrid, tab.priority, tab.delay,   tab.expiration , tab.exception_qschema,   tab.exception_queue, tab.chain_no, tab.local_order_no, tab.enq_time,   tab.time_manager_info, tab.state, tab.enq_tid, tab.step_no,   tab.sender_name, tab.sender_address, tab.sender_protocol,   tab.dequeue_msgid, tab.user_prop, tab.user_data   from \"APPLSYS\".\"WF_NOTIFICATION_OUT\" tab, \"APPLSYS\".\"AQ$_WF_NOTIFICATION_OUT_I\" iot  where (iot.subscriber# = :1 and iot.name = :2 and iot.queue# = :3)         and iot.msg_priority = tab.priority and iot.msg_enq_time = tab.enq_time and iot.msg_step_no = tab.step_no and iot.msg_chain_no = tab.chain_no and iot.msg_local_order_no = tab.local_order_no  and tab.corrid like :4 and tab.msgid = iot.msgid",
+      "elapsed_cpu": 42795308598.0,
+      "elapsed_io": 42455303084.0,
+      "cpu_pct": 58.78831814799923
+    },
+    {
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_SIZE) FROM DBA_LOBS, WRI$_HEATMAP_TOPN_DEP1 WHERE WRI$_HEATMAP_TOPN_DEP1.OBJECT_NAME = DBA_LOBS.SEGMENT_NAME AND WRI$_HEATMAP_TOPN_DEP1.OBJECT_OWNER = DBA_LOBS.OWNER GROUP BY TABLE_NAME, OWNER UNION SELECT TABLE_NAME, OWNER,'INDEX', SUM(SEGMENT_COUNT), SUM(OBJECT_SIZE) FROM DBA_INDEXES , WRI$_HEATMAP_TOPN_DEP1 WHERE WRI$_HEATMAP_TOPN_DEP1.OBJECT_NAME = DBA_INDEXES.INDEX_NAME AND WRI$_HEATMAP_TOPN_DEP1.OBJECT_OWNER = DBA_INDEXES.OWNER GROUP BY TABLE_NAME, OWNER UNION SELECT OBJECT_NAME, OBJECT_OWNER, 'DATA', SUM(SEGMENT_COUNT), SUM(OBJECT_SIZE) FROM WRI$_HEATMAP_TOPN_DEP1 WHERE OBJECT_TYPE LIKE '%TABLE%' GROUP BY OBJECT_NAME, OBJECT_OWNER",
+      "elapsed_cpu": 37911249996.0,
+      "elapsed_io": 37914304784.0,
+      "cpu_pct": 52.079040884807185
+    },
+    {
+      "sql_id": "dfzv6kw8xq73j",
+      "sql_text": "         SELECT message_text         FROM (             SELECT message_text             FROM v$diag_alert_ext             WHERE originating_timestamp > SYSTIMESTAMP - INTERVAL '24' HOUR             ORDER BY originating_timestamp DESC         ) WHERE ROWNUM <= 20     ",
+      "elapsed_cpu": 33333423562.0,
+      "elapsed_io": 33333507235.0,
+      "cpu_pct": 45.79043763260655
+    },
+    {
+      "sql_id": "3xjw1ncw5vh27",
+      "sql_text": "SELECT OWNER, SEGMENT_NAME, PARTITION_NAME, SEGMENT_TYPE, TABLESPACE_NAME, TABLESPACE_ID FROM SYS.SYS_DBA_SEGS WHERE SEGMENT_OBJD = :B1 AND SEGMENT_TYPE <> 'ROLLBACK' AND SEGMENT_TYPE <> 'TYPE2 UNDO' AND SEGMENT_TYPE <> 'DEFERRED ROLLBACK' AND SEGMENT_TYPE <> 'TEMPORARY' AND SEGMENT_TYPE <> 'CACHE' AND SEGMENT_TYPE <> 'SPACE HEADER' AND SEGMENT_TYPE <> 'UNDEFINED' AND TABLESPACE_NAME NOT IN ('SYSAUX' , 'SYSTEM') ",
+      "elapsed_cpu": 15758151114.0,
+      "elapsed_io": 15759290216.0,
+      "cpu_pct": 21.647120477999653
+    },
+    {
+      "sql_id": "1v9v674376aag",
+      "sql_text": "BEGIN        dbms_compression.get_compression_ratio(:scratchtbsname, :ownname,        :objname, :subobjname, :comptype, :blkcnt_cmp, :blkcnt_uncmp, :row_cmp,       :row_uncmp, :cmp_ratio, :comptype_str);      END;",
+      "elapsed_cpu": 4285807306.0,
+      "elapsed_io": 4515382674.0,
+      "cpu_pct": 5.887453828009606
+    },
+    {
+      "sql_id": "bavugy29cx971",
+      "sql_text": "SELECT DISTINCT * FROM  ( SELECT DISTINCT PAPF.EMPLOYEE_NUMBER emp_no, PAPF.FULL_NAME emp_name, PJ.NAME emp_job, TO_CHAR(PPOS.date_start,'DD/MM/YYYY') hire_date, HAOU.NAME emp_dept, HL.LOCATION_CODE emp_location, (SELECT TO_CHAR(TO_DATE(SUBSTR(HATV.VARCHAR2_VALUE,1,10),'YYYY/MM/DD'),'DD/MM/YYYY') FROM HR_API_TRANSACTIONS HAT, HR_API_TRANSACTION_STEPS HATS, hr_api_transaction_values HATV WHERE HAT.CREATOR_PERSON_ID = PAPF.PERSON_ID AND HAT.PROCESS_NAME LIKE 'FFPL_RES_EIT_JSP_PRC' AND HATV.NAME = 'P_INFORMATION1_1' AND HAT.TRANSACTION_ID = HATS.TRANSACTION_ID AND HATS.TRANSACTION_STEP_ID = HATV.TRANSACTION_STEP_ID AND HAT.TRANSACTION_ID = M_HAT.TRANSACTION_ID AND M_HATS.TRANSACTION_STEP_ID = HATS.TRANSACTION_STEP_ID) resignation_date,  (SELECT TO_CHAR(TO_DATE(SUBSTR(HATV.VARCHAR2_VALUE,1,10),'YYYY/MM/DD'),'DD/MM/YYYY') FROM HR_API_TRANSACTIONS HAT, HR_API_TRANSACTION_STEPS HATS, hr_api_transaction_values HATV WHERE HAT.CREATOR_PERSON_ID = PAPF.PERSON_ID AND HAT.PROCESS_NAME LIKE 'FFPL_RE",
+      "elapsed_cpu": 2785479950.0,
+      "elapsed_io": 2785661840.0,
+      "cpu_pct": 3.8264400201830973
+    }
+  ],
+  "alerts": []
+}

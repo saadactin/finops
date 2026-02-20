@@ -1,0 +1,632 @@
+{
+  "summary": {
+    "timestamp": "2026-02-17T14:26:23.148845",
+    "total_snapshots": 7,
+    "anomalies_detected": 1,
+    "future_alerts": 51,
+    "avg_predicted_cpu_pct": 62.584704386078,
+    "max_predicted_cpu_pct": 81.2371959676428,
+    "top_sql_id": "6mcpb06rctk0x",
+    "top_sql_cpu_pct": 35.469677427848836,
+    "risk_level": "MEDIUM"
+  },
+  "historical": {
+    "timestamps": [
+      "2026-02-16 17:00",
+      "2026-02-16 18:00",
+      "2026-02-16 21:00",
+      "2026-02-16 22:00",
+      "2026-02-17 04:00",
+      "2026-02-17 07:00",
+      "2026-02-17 08:00"
+    ],
+    "cpu_values": [
+      66.885927266974,
+      8.884118917776078,
+      2.102768261247146,
+      8.670242591550368,
+      5.372516862256531,
+      1.2978398697980884,
+      114.19174545701118
+    ],
+    "io_values": [
+      45708408689.0,
+      6105493747.0,
+      1442981589.0,
+      5931722619.0,
+      3697064510.0,
+      967677207.0,
+      78526153110.0
+    ],
+    "anomaly_indices": [
+      15
+    ]
+  },
+  "predictions": {
+    "cpu_forecast": [
+      43.93221280451318,
+      45.554168594214474,
+      47.176124383915756,
+      48.798080173617045,
+      50.420035963318334,
+      52.04199175301962,
+      53.663947542720905,
+      55.2859033324222,
+      56.9078591221235,
+      58.529814911824786,
+      60.15177070152606,
+      61.77372649122734,
+      63.395682280928646,
+      65.01763807062993,
+      66.63959386033123,
+      68.26154965003252,
+      69.8835054397338,
+      71.5054612294351,
+      73.12741701913637,
+      74.74937280883765,
+      76.37132859853895,
+      77.99328438824024,
+      79.61524017794152,
+      81.2371959676428
+    ],
+    "io_forecast": [
+      30278709560.897568,
+      31405784652.991512,
+      32532859745.085457,
+      33659934837.179398,
+      34787009929.273346,
+      35914085021.36728,
+      37041160113.46123,
+      38168235205.55517,
+      39295310297.64912,
+      40422385389.74306,
+      41549460481.837,
+      42676535573.93095,
+      43803610666.02489,
+      44930685758.11883,
+      46057760850.212776,
+      47184835942.30672,
+      48311911034.40065,
+      49438986126.4946,
+      50566061218.58853,
+      51693136310.68248,
+      52820211402.77643,
+      53947286494.87036,
+      55074361586.96431,
+      56201436679.05826
+    ]
+  },
+  "top_offenders": [
+    {
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "elapsed_cpu": 24064841713.0,
+      "elapsed_io": 24065185582.0,
+      "cpu_pct": 35.469677427848836
+    },
+    {
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_SIZE) FROM DBA_LOBS, WRI$_HEATMAP_TOPN_DEP1 WHERE WRI$_HEATMAP_TOPN_DEP1.OBJECT_NAME = DBA_LOBS.SEGMENT_NAME AND WRI$_HEATMAP_TOPN_DEP1.OBJECT_OWNER = DBA_LOBS.OWNER GROUP BY TABLE_NAME, OWNER UNION SELECT TABLE_NAME, OWNER,'INDEX', SUM(SEGMENT_COUNT), SUM(OBJECT_SIZE) FROM DBA_INDEXES , WRI$_HEATMAP_TOPN_DEP1 WHERE WRI$_HEATMAP_TOPN_DEP1.OBJECT_NAME = DBA_INDEXES.INDEX_NAME AND WRI$_HEATMAP_TOPN_DEP1.OBJECT_OWNER = DBA_INDEXES.OWNER GROUP BY TABLE_NAME, OWNER UNION SELECT OBJECT_NAME, OBJECT_OWNER, 'DATA', SUM(SEGMENT_COUNT), SUM(OBJECT_SIZE) FROM WRI$_HEATMAP_TOPN_DEP1 WHERE OBJECT_TYPE LIKE '%TABLE%' GROUP BY OBJECT_NAME, OBJECT_OWNER",
+      "elapsed_cpu": 23991325741.0,
+      "elapsed_io": 23991669513.0,
+      "cpu_pct": 35.36132068718405
+    },
+    {
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "elapsed_cpu": 17726868841.0,
+      "elapsed_io": 18098122207.0,
+      "cpu_pct": 26.12800562309082
+    },
+    {
+      "sql_id": "6a2dsfrn8sz65",
+      "sql_text": "SELECT /*+ ORDERED INDEX (WIASP WF_ITEM_ACTIVITY_STATUSES_N1) */ WIASP.ROWID ROW_ID FROM WF_ITEM_ACTIVITY_STATUSES WIASP, WF_ITEMS WI, WF_PROCESS_ACTIVITIES WPAP, WF_ACTIVITIES WAP WHERE WIASP.PROCESS_ACTIVITY = WPAP.INSTANCE_ID AND WPAP.ACTIVITY_ITEM_TYPE = WAP.ITEM_TYPE AND WPAP.ACTIVITY_NAME = WAP.NAME AND WIASP.ITEM_TYPE = WI.ITEM_TYPE AND WIASP.ITEM_KEY = WI.ITEM_KEY AND WI.BEGIN_DATE >= WAP.BEGIN_DATE AND WI.BEGIN_DATE < NVL(WAP.END_DATE, WI.BEGIN_DATE+1) AND WAP.TYPE = 'PROCESS' AND WIASP.ACTIVITY_STATUS = 'ACTIVE' AND NOT EXISTS (SELECT /*+ unnest hash_aj leading(WIASC)                    index (WIASC WF_ITEM_ACTIVITY_STATUSES_N1) */ NULL FROM WF_ITEM_ACTIVITY_STATUSES WIASC, WF_PROCESS_ACTIVITIES WPAC WHERE WAP.ITEM_TYPE = WPAC.PROCESS_ITEM_TYPE AND WAP.NAME = WPAC.PROCESS_NAME AND WAP.VERSION = WPAC.PROCESS_VERSION AND WPAC.INSTANCE_ID = WIASC.PROCESS_ACTIVITY AND WIASC.ITEM_TYPE = DECODE(WAP.DIRECTION, WAP.DIRECTION, WI.ITEM_TYPE, WI.ITEM_TYPE) AND WIASC.ITEM_KEY = WI.ITEM_K",
+      "elapsed_cpu": 17682355851.0,
+      "elapsed_io": 18053271454.0,
+      "cpu_pct": 26.062396988906617
+    },
+    {
+      "sql_id": "dsphq1qsnymv8",
+      "sql_text": "BEGIN WF_EVENT_OJMSTEXT_QH.DEQUEUE(:1, :2, :3); END;",
+      "elapsed_cpu": 13767745586.0,
+      "elapsed_io": 13748112696.0,
+      "cpu_pct": 20.292570409067192
+    },
+    {
+      "sql_id": "4tqwxvm1cbr8v",
+      "sql_text": "select  /*+ FIRST_ROWS(1) */  tab.rowid, tab.msgid, tab.corrid, tab.priority, tab.delay,   tab.expiration , tab.exception_qschema,   tab.exception_queue, tab.chain_no, tab.local_order_no, tab.enq_time,   tab.time_manager_info, tab.state, tab.enq_tid, tab.step_no,   tab.sender_name, tab.sender_address, tab.sender_protocol,   tab.dequeue_msgid, tab.user_prop, tab.user_data   from \"APPLSYS\".\"WF_NOTIFICATION_OUT\" tab, \"APPLSYS\".\"AQ$_WF_NOTIFICATION_OUT_I\" iot  where (iot.subscriber# = :1 and iot.name = :2 and iot.queue# = :3)         and iot.msg_priority = tab.priority and iot.msg_enq_time = tab.enq_time and iot.msg_step_no = tab.step_no and iot.msg_chain_no = tab.chain_no and iot.msg_local_order_no = tab.local_order_no  and tab.corrid like :4 and tab.msgid = iot.msgid",
+      "elapsed_cpu": 13157939166.0,
+      "elapsed_io": 13113761093.0,
+      "cpu_pct": 19.39376387342533
+    },
+    {
+      "sql_id": "dfzv6kw8xq73j",
+      "sql_text": "         SELECT message_text         FROM (             SELECT message_text             FROM v$diag_alert_ext             WHERE originating_timestamp > SYSTIMESTAMP - INTERVAL '24' HOUR             ORDER BY originating_timestamp DESC         ) WHERE ROWNUM <= 20     ",
+      "elapsed_cpu": 12704052071.0,
+      "elapsed_io": 12704085871.0,
+      "cpu_pct": 18.724770117292852
+    },
+    {
+      "sql_id": "97z144r1gvvgr",
+      "sql_text": "SELECT message_text         FROM (             SELECT message_text             FROM v$diag_alert_ext             WHERE originating_timestamp > SYSTIMESTAMP - INTERVAL '24' HOUR             ORDER BY originating_timestamp DESC         ) WHERE ROWNUM <= 20",
+      "elapsed_cpu": 6111961316.0,
+      "elapsed_io": 6425837714.0,
+      "cpu_pct": 9.00854860860769
+    },
+    {
+      "sql_id": "agh62mnht1b8d",
+      "sql_text": "SELECT (1 - (phy.value / (cur.value + con.value))) * 100         FROM v$sysstat cur, v$sysstat con, v$sysstat phy         WHERE cur.name='db block gets'           AND con.name='consistent gets'           AND phy.name='physical reads'",
+      "elapsed_cpu": 1716547067.0,
+      "elapsed_io": 1780363916.0,
+      "cpu_pct": 2.530054902597565
+    },
+    {
+      "sql_id": "2up4b0msm92hr",
+      "sql_text": "SELECT * FROM (                     SELECT                         s.sql_id,                         s.plan_hash_value,                         NVL(a.parsing_schema_name, '') AS parsing_schema_name,                         NVL(a.module, '') AS module,                         NVL(a.sql_text, '') AS sql_text,                         s.delta_execution_count AS executions_delta,                         s.delta_elapsed_time AS elapsed_time_delta,                         s.delta_cpu_time AS cpu_time_delta,                         s.delta_buffer_gets AS buffer_gets_delta,                         s.delta_disk_reads AS disk_reads_delta,                         s.delta_rows_processed AS rows_processed_delta                     FROM v$sqlstats s                     LEFT JOIN v$sqlarea a ON a.sql_id = s.sql_id                     WHERE s.sql_id IS NOT NULL                       AND (s.delta_cpu_time > 0 OR s.delta_elapsed_time > 0 OR s.delta_buffer_gets > 0)                     ORDER BY s.delta_cp",
+      "elapsed_cpu": 1061244686.0,
+      "elapsed_io": 1138156641.0,
+      "cpu_pct": 1.5641909110960095
+    }
+  ],
+  "alerts": [
+    {
+      "hour": 8,
+      "predicted_cpu": 37509405473.486664,
+      "predicted_cpu_pct": 55.2859033324222,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 8,
+      "predicted_cpu": 37509405473.486664,
+      "predicted_cpu_pct": 55.2859033324222,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 8,
+      "predicted_cpu": 37509405473.486664,
+      "predicted_cpu_pct": 55.2859033324222,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 9,
+      "predicted_cpu": 38609841456.42007,
+      "predicted_cpu_pct": 56.9078591221235,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 9,
+      "predicted_cpu": 38609841456.42007,
+      "predicted_cpu_pct": 56.9078591221235,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 9,
+      "predicted_cpu": 38609841456.42007,
+      "predicted_cpu_pct": 56.9078591221235,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 10,
+      "predicted_cpu": 39710277439.35346,
+      "predicted_cpu_pct": 58.529814911824786,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 10,
+      "predicted_cpu": 39710277439.35346,
+      "predicted_cpu_pct": 58.529814911824786,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 10,
+      "predicted_cpu": 39710277439.35346,
+      "predicted_cpu_pct": 58.529814911824786,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 11,
+      "predicted_cpu": 40810713422.28686,
+      "predicted_cpu_pct": 60.15177070152606,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 11,
+      "predicted_cpu": 40810713422.28686,
+      "predicted_cpu_pct": 60.15177070152606,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 11,
+      "predicted_cpu": 40810713422.28686,
+      "predicted_cpu_pct": 60.15177070152606,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 12,
+      "predicted_cpu": 41911149405.22025,
+      "predicted_cpu_pct": 61.77372649122734,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 12,
+      "predicted_cpu": 41911149405.22025,
+      "predicted_cpu_pct": 61.77372649122734,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 12,
+      "predicted_cpu": 41911149405.22025,
+      "predicted_cpu_pct": 61.77372649122734,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 13,
+      "predicted_cpu": 43011585388.153656,
+      "predicted_cpu_pct": 63.395682280928646,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 13,
+      "predicted_cpu": 43011585388.153656,
+      "predicted_cpu_pct": 63.395682280928646,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 13,
+      "predicted_cpu": 43011585388.153656,
+      "predicted_cpu_pct": 63.395682280928646,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 14,
+      "predicted_cpu": 44112021371.08706,
+      "predicted_cpu_pct": 65.01763807062993,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 14,
+      "predicted_cpu": 44112021371.08706,
+      "predicted_cpu_pct": 65.01763807062993,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 14,
+      "predicted_cpu": 44112021371.08706,
+      "predicted_cpu_pct": 65.01763807062993,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 15,
+      "predicted_cpu": 45212457354.020454,
+      "predicted_cpu_pct": 66.63959386033123,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 15,
+      "predicted_cpu": 45212457354.020454,
+      "predicted_cpu_pct": 66.63959386033123,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 15,
+      "predicted_cpu": 45212457354.020454,
+      "predicted_cpu_pct": 66.63959386033123,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 16,
+      "predicted_cpu": 46312893336.95386,
+      "predicted_cpu_pct": 68.26154965003252,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 16,
+      "predicted_cpu": 46312893336.95386,
+      "predicted_cpu_pct": 68.26154965003252,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 16,
+      "predicted_cpu": 46312893336.95386,
+      "predicted_cpu_pct": 68.26154965003252,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 17,
+      "predicted_cpu": 47413329319.88725,
+      "predicted_cpu_pct": 69.8835054397338,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 17,
+      "predicted_cpu": 47413329319.88725,
+      "predicted_cpu_pct": 69.8835054397338,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 17,
+      "predicted_cpu": 47413329319.88725,
+      "predicted_cpu_pct": 69.8835054397338,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 18,
+      "predicted_cpu": 48513765302.820656,
+      "predicted_cpu_pct": 71.5054612294351,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 18,
+      "predicted_cpu": 48513765302.820656,
+      "predicted_cpu_pct": 71.5054612294351,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 18,
+      "predicted_cpu": 48513765302.820656,
+      "predicted_cpu_pct": 71.5054612294351,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 19,
+      "predicted_cpu": 49614201285.75405,
+      "predicted_cpu_pct": 73.12741701913637,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 19,
+      "predicted_cpu": 49614201285.75405,
+      "predicted_cpu_pct": 73.12741701913637,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 19,
+      "predicted_cpu": 49614201285.75405,
+      "predicted_cpu_pct": 73.12741701913637,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 20,
+      "predicted_cpu": 50714637268.68745,
+      "predicted_cpu_pct": 74.74937280883765,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 20,
+      "predicted_cpu": 50714637268.68745,
+      "predicted_cpu_pct": 74.74937280883765,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 20,
+      "predicted_cpu": 50714637268.68745,
+      "predicted_cpu_pct": 74.74937280883765,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 21,
+      "predicted_cpu": 51815073251.62085,
+      "predicted_cpu_pct": 76.37132859853895,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 21,
+      "predicted_cpu": 51815073251.62085,
+      "predicted_cpu_pct": 76.37132859853895,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 21,
+      "predicted_cpu": 51815073251.62085,
+      "predicted_cpu_pct": 76.37132859853895,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 22,
+      "predicted_cpu": 52915509234.55425,
+      "predicted_cpu_pct": 77.99328438824024,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 22,
+      "predicted_cpu": 52915509234.55425,
+      "predicted_cpu_pct": 77.99328438824024,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 22,
+      "predicted_cpu": 52915509234.55425,
+      "predicted_cpu_pct": 77.99328438824024,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 23,
+      "predicted_cpu": 54015945217.48763,
+      "predicted_cpu_pct": 79.61524017794152,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 23,
+      "predicted_cpu": 54015945217.48763,
+      "predicted_cpu_pct": 79.61524017794152,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 23,
+      "predicted_cpu": 54015945217.48763,
+      "predicted_cpu_pct": 79.61524017794152,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 24,
+      "predicted_cpu": 55116381200.421036,
+      "predicted_cpu_pct": 81.2371959676428,
+      "sql_id": "6mcpb06rctk0x",
+      "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
+      "historical_cpu_pct": 35.469677427848836,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 24,
+      "predicted_cpu": 55116381200.421036,
+      "predicted_cpu_pct": 81.2371959676428,
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_",
+      "historical_cpu_pct": 35.36132068718405,
+      "risk_level": "MEDIUM"
+    },
+    {
+      "hour": 24,
+      "predicted_cpu": 55116381200.421036,
+      "predicted_cpu_pct": 81.2371959676428,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 26.12800562309082,
+      "risk_level": "MEDIUM"
+    }
+  ]
+}
