@@ -464,6 +464,8 @@ class CloudAccount(models.Model):
     azure_client_id = models.CharField(max_length=128, blank=True, default="")
     azure_client_secret = models.CharField(max_length=255, blank=True, default="")
     azure_subscription_id = models.CharField(max_length=128, blank=True, default="")
+    auto_discovery_enabled = models.BooleanField(default=True)
+    last_discovery_at = models.DateTimeField(null=True, blank=True)
     notes = models.TextField(blank=True, default="")
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)

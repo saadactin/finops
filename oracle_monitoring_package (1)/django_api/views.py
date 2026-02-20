@@ -1370,6 +1370,39 @@ def cloud_provider_placeholder(request, provider):
     return render(request, "cloud_provider_placeholder.html", context)
 
 
+def _cloud_discovery_interval_minutes():
+    try:
+        return max(0, int(os.getenv("ACTMON_CLOUD_DISCOVERY_INTERVAL_MINUTES", "30")))
+    except Exception:
+        return 30
+
+
+def _run_cloud_auto_discovery(provider, discover_fn, force=False, account_id=None):
+    now = timezone.now()
+    interval_minutes = _cloud_discovery_interval_minutes()
+    qs = CloudAccount.objects.filter(provider=provider, is_active=True).order_by("account_name")
+    if account_id:
+        qs = qs.filter(id=account_id)
+    ran = 0
+    errors = []
+    for acc in qs:
+        if not force:
+            if not acc.auto_discovery_enabled:
+                continue
+            if interval_minutes > 0 and acc.last_discovery_at:
+                elapsed = (now - acc.last_discovery_at).total_seconds()
+                if elapsed < interval_minutes * 60:
+                    continue
+        try:
+            discover_fn(acc)
+            acc.last_discovery_at = now
+            acc.save(update_fields=["last_discovery_at", "updated_at"])
+            ran += 1
+        except Exception as ex:
+            errors.append(f"{acc.account_name}: {ex}")
+    return {"ran": ran, "errors": errors, "interval_minutes": interval_minutes}
+
+
 def _build_azure_clients_from_account(account):
     try:
         from azure.identity import ClientSecretCredential
@@ -1578,6 +1611,7 @@ def azure_cloud_register(request):
                     azure_subscription_id=azure_subscription_id,
                     azure_client_id=azure_client_id,
                     azure_client_secret=azure_client_secret,
+                    auto_discovery_enabled=auto_discover,
                     notes=notes,
                     is_active=True,
                 )
@@ -1619,6 +1653,7 @@ def azure_cloud_register(request):
                 acc.tenant_identifier = acc.azure_subscription_id
                 acc.notes = (request.POST.get("notes") or "").strip()
                 acc.is_active = (request.POST.get("is_active") or "1") == "1"
+                acc.auto_discovery_enabled = (request.POST.get("auto_discover_azure") or "1") == "1"
                 acc.save()
                 message = f"Updated Azure credentials for account '{acc.account_name}'."
                 if (request.POST.get("auto_discover_azure") or "1") == "1":
@@ -1663,6 +1698,20 @@ def azure_cloud_register(request):
 @login_required(login_url='login')
 @role_required(["Admin", "Operator", "Viewer"])
 def azure_cloud_inventory(request):
+    account_id = (request.GET.get("account_id") or "").strip()
+    auto_sync = (request.GET.get("auto_sync") or "").strip() == "1"
+    sync_messages = []
+    sync_errors = []
+    auto_sync_result = _run_cloud_auto_discovery(
+        "Azure",
+        _azure_auto_discover,
+        force=auto_sync,
+        account_id=(int(account_id) if account_id.isdigit() else None),
+    )
+    if auto_sync and auto_sync_result["ran"] > 0:
+        sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} Azure account(s).")
+    sync_errors.extend(auto_sync_result["errors"])
+
     accounts = CloudAccount.objects.filter(provider="Azure").order_by("account_name")
     resources = AzureResource.objects.select_related("cloud_account").order_by(
         "cloud_account__account_name", "region", "resource_group", "resource_type", "resource_name"
@@ -1680,6 +1729,8 @@ def azure_cloud_inventory(request):
             "object_storage": AzureResource.objects.filter(resource_type="object_storage").count(),
             "other": AzureResource.objects.filter(resource_type="other").count(),
         },
+        "sync_messages": sync_messages,
+        "sync_errors": sync_errors,
     }
     return render(request, "azure_cloud_inventory.html", context)
 
@@ -1709,20 +1760,15 @@ def azure_cloud_cost_dashboard(request):
         table_cost = "all"
 
     sync_messages = []
-    sync_errors = []
-    if auto_sync:
-        targets = CloudAccount.objects.filter(provider="Azure", is_active=True)
-        if account_id.isdigit():
-            targets = targets.filter(id=int(account_id))
-        for acc in targets:
-            try:
-                d = _azure_auto_discover(acc)
-                sync_messages.append(
-                    f"{acc.account_name}: resources={d['resources']}, regions={d['regions_count']}, "
-                    f"instances={d['instances']}, storage={d['storage']}, databases={d['database']}, networking={d['networking']}."
-                )
-            except Exception as ex:
-                sync_errors.append(f"{acc.account_name}: {ex}")
+    auto_sync_result = _run_cloud_auto_discovery(
+        "Azure",
+        _azure_auto_discover,
+        force=auto_sync,
+        account_id=(int(account_id) if account_id.isdigit() else None),
+    )
+    if auto_sync and auto_sync_result["ran"] > 0:
+        sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} Azure account(s).")
+    sync_errors = list(auto_sync_result["errors"])
 
     resources_qs = AzureResource.objects.select_related("cloud_account").all()
     if account_id.isdigit():
@@ -2187,6 +2233,7 @@ def oracle_cloud_register(request):
                     oci_private_key_path=oci_private_key_path,
                     oci_private_key_content=oci_private_key_content,
                     oci_passphrase=oci_passphrase,
+                    auto_discovery_enabled=auto_discover,
                     notes=notes,
                     is_active=True,
                 )
@@ -2297,6 +2344,7 @@ def oracle_cloud_register(request):
                 acc.oci_passphrase = (request.POST.get("oci_passphrase") or "").strip()
                 acc.notes = (request.POST.get("notes") or "").strip()
                 acc.is_active = (request.POST.get("is_active") or "1") == "1"
+                acc.auto_discovery_enabled = (request.POST.get("auto_discover_oracle") or "1") == "1"
                 acc.save()
                 message = f"Updated credentials for account '{acc.account_name}'."
                 if (request.POST.get("auto_discover_oracle") or "1") == "1":
@@ -2347,6 +2395,20 @@ def oracle_cloud_register(request):
 @login_required(login_url='login')
 @role_required(["Admin", "Operator", "Viewer"])
 def oracle_cloud_inventory(request):
+    account_id = (request.GET.get("account_id") or "").strip()
+    auto_sync = (request.GET.get("auto_sync") or "").strip() == "1"
+    sync_messages = []
+    sync_errors = []
+    auto_sync_result = _run_cloud_auto_discovery(
+        "Oracle",
+        _oracle_auto_discover,
+        force=auto_sync,
+        account_id=(int(account_id) if account_id.isdigit() else None),
+    )
+    if auto_sync and auto_sync_result["ran"] > 0:
+        sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} Oracle account(s).")
+    sync_errors.extend(auto_sync_result["errors"])
+
     tenancies = (
         OracleTenancy.objects
         .select_related("cloud_account")
@@ -2364,7 +2426,9 @@ def oracle_cloud_inventory(request):
             "networking": OracleResource.objects.filter(resource_type="networking").count(),
             "object_storage": OracleResource.objects.filter(resource_type="object_storage").count(),
             "other": OracleResource.objects.filter(resource_type="other").count(),
-        }
+        },
+        "sync_messages": sync_messages,
+        "sync_errors": sync_errors,
     }
     return render(request, "oracle_cloud_inventory.html", context)
 
@@ -2587,19 +2651,17 @@ def oracle_cloud_cost_dashboard(request):
     cost_window = _resolve_cost_window(period_key)
     cost_days = cost_window["days"]
 
+    account_id = (request.GET.get("account_id") or "").strip()
     sync_messages = []
-    sync_errors = []
-    if auto_sync:
-        oracle_accounts = CloudAccount.objects.filter(provider="Oracle", is_active=True).order_by("account_name")
-        for acc in oracle_accounts:
-            try:
-                d = _oracle_auto_discover(acc)
-                sync_messages.append(
-                    f"{acc.account_name}: tenancy='{d['tenancy']}', compartments={d['compartments']}, "
-                    f"instances={d['instances']}, storage={d['storage']}, databases={d['databases']}, networking={d['networking']}"
-                )
-            except Exception as ex:
-                sync_errors.append(f"{acc.account_name}: {ex}")
+    auto_sync_result = _run_cloud_auto_discovery(
+        "Oracle",
+        _oracle_auto_discover,
+        force=auto_sync,
+        account_id=(int(account_id) if account_id.isdigit() else None),
+    )
+    if auto_sync and auto_sync_result["ran"] > 0:
+        sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} Oracle account(s).")
+    sync_errors = list(auto_sync_result["errors"])
 
     resources_qs = OracleResource.objects.select_related(
         "compartment", "compartment__tenancy", "compartment__tenancy__cloud_account"
@@ -3385,6 +3447,7 @@ def aws_cloud_register(request):
                     aws_access_key_id=aws_access_key_id,
                     aws_secret_access_key=aws_secret_access_key,
                     aws_session_token=aws_session_token,
+                    auto_discovery_enabled=auto_discover,
                     notes=notes,
                     is_active=True,
                 )
@@ -3422,6 +3485,7 @@ def aws_cloud_register(request):
                 acc.aws_session_token = (request.POST.get("aws_session_token") or "").strip()
                 acc.notes = (request.POST.get("notes") or "").strip()
                 acc.is_active = (request.POST.get("is_active") or "1") == "1"
+                acc.auto_discovery_enabled = (request.POST.get("auto_discover_aws") or "1") == "1"
                 acc.save()
                 message = f"Updated AWS credentials for account '{acc.account_name}'."
                 if (request.POST.get("auto_discover_aws") or "1") == "1":
@@ -3454,6 +3518,20 @@ def aws_cloud_register(request):
 @login_required(login_url='login')
 @role_required(["Admin", "Operator", "Viewer"])
 def aws_cloud_inventory(request):
+    account_id = (request.GET.get("account_id") or "").strip()
+    auto_sync = (request.GET.get("auto_sync") or "").strip() == "1"
+    sync_messages = []
+    sync_errors = []
+    auto_sync_result = _run_cloud_auto_discovery(
+        "AWS",
+        _aws_auto_discover,
+        force=auto_sync,
+        account_id=(int(account_id) if account_id.isdigit() else None),
+    )
+    if auto_sync and auto_sync_result["ran"] > 0:
+        sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} AWS account(s).")
+    sync_errors.extend(auto_sync_result["errors"])
+
     accounts = CloudAccount.objects.filter(provider="AWS").order_by("account_name")
     resources = AwsResource.objects.select_related("cloud_account").order_by("cloud_account__account_name", "region", "resource_type", "resource_name")
     context = {
@@ -3469,6 +3547,8 @@ def aws_cloud_inventory(request):
             "object_storage": AwsResource.objects.filter(resource_type="object_storage").count(),
             "other": AwsResource.objects.filter(resource_type="other").count(),
         },
+        "sync_messages": sync_messages,
+        "sync_errors": sync_errors,
     }
     return render(request, "aws_cloud_inventory.html", context)
 
@@ -3498,20 +3578,15 @@ def aws_cloud_cost_dashboard(request):
         table_cost = "all"
 
     sync_messages = []
-    sync_errors = []
-    if auto_sync:
-        targets = CloudAccount.objects.filter(provider="AWS", is_active=True)
-        if account_id.isdigit():
-            targets = targets.filter(id=int(account_id))
-        for acc in targets:
-            try:
-                d = _aws_auto_discover(acc)
-                sync_messages.append(
-                    f"{acc.account_name}: account={d.get('aws_account_id') or '-'}, regions={d['regions']}, "
-                    f"instances={d['instances']}, storage={d['storage']}, databases={d['database']}, networking={d['networking']}, object_storage={d['object_storage']}."
-                )
-            except Exception as ex:
-                sync_errors.append(f"{acc.account_name}: {ex}")
+    auto_sync_result = _run_cloud_auto_discovery(
+        "AWS",
+        _aws_auto_discover,
+        force=auto_sync,
+        account_id=(int(account_id) if account_id.isdigit() else None),
+    )
+    if auto_sync and auto_sync_result["ran"] > 0:
+        sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} AWS account(s).")
+    sync_errors = list(auto_sync_result["errors"])
 
     resources_qs = AwsResource.objects.select_related("cloud_account").all()
     if account_id.isdigit():
