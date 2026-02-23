@@ -143,17 +143,15 @@
         }
         .nav-grid {
             display: grid;
-            grid-template-columns: 1.3fr .7fr;
+            grid-template-columns: 1fr;
             gap: 10px;
-        }
-        @media (max-width: 980px) {
-            .nav-grid { grid-template-columns: 1fr; }
         }
         .nav-card {
             border: 1px solid var(--line);
             border-radius: 10px;
             background: var(--bg-soft);
             padding: 10px;
+            min-width: 0;
         }
         .nav-card h3 {
             margin: 0 0 8px 0;
@@ -261,7 +259,7 @@
             color: var(--text);
             background: var(--card);
         }
-        table { width: 100%; border-collapse: collapse; min-width: 1200px; }
+        table { width: 100%; border-collapse: collapse; }
         th, td { padding: 11px 10px; border-bottom: 1px solid var(--line); font-size: 12px; text-align: left; }
         th {
             background: color-mix(in srgb, var(--card) 70%, #d7ebf9);
@@ -286,6 +284,102 @@
         .agent-link:hover { text-decoration: underline; }
         .small { color: var(--muted); font-size: 11px; }
         .offline-duration { font-family: 'JetBrains Mono', monospace; }
+        .infra-board {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            box-shadow: var(--shadow);
+            padding: 12px;
+            margin-bottom: 14px;
+        }
+        .infra-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+        .infra-head h3 { margin: 0; color: var(--brand); font-size: 16px; }
+        .infra-count {
+            font-size: 11px;
+            color: var(--muted);
+            border: 1px solid var(--line);
+            border-radius: 999px;
+            padding: 4px 9px;
+            background: var(--bg-soft);
+        }
+        .infra-list { display: grid; gap: 8px; }
+        .infra-item {
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            background: var(--bg-soft);
+            overflow: hidden;
+        }
+        .infra-item summary {
+            cursor: pointer;
+            list-style: none;
+            padding: 10px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            font-size: 12px;
+            font-weight: 700;
+        }
+        .infra-item summary::-webkit-details-marker { display: none; }
+        .infra-meta { display: inline-flex; gap: 7px; align-items: center; flex-wrap: wrap; }
+        .infra-chip {
+            font-size: 10px;
+            border: 1px solid var(--line);
+            border-radius: 999px;
+            padding: 2px 7px;
+            background: var(--card);
+            color: var(--muted);
+        }
+        .infra-chip.issue { color: #9a3412; background: #ffedd5; border-color: #fed7aa; }
+        .infra-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(180px, 1fr));
+            gap: 8px;
+            padding: 0 10px 10px;
+        }
+        .infra-col {
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            background: var(--card);
+            padding: 8px;
+        }
+        .infra-col h4 {
+            margin: 0 0 6px 0;
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: .4px;
+            color: var(--muted);
+        }
+        .infra-col ul {
+            margin: 0;
+            padding-left: 14px;
+            font-size: 12px;
+            color: var(--text);
+            line-height: 1.55;
+        }
+        .infra-col a {
+            color: color-mix(in srgb, var(--brand) 80%, #2563eb);
+            text-decoration: none;
+            font-weight: 700;
+            margin-left: 6px;
+            font-size: 11px;
+        }
+        .infra-col a:hover { text-decoration: underline; }
+        .infra-registered {
+            color: var(--ok);
+            font-size: 11px;
+            font-weight: 700;
+            margin-left: 6px;
+        }
+        @media (max-width: 980px) {
+            .infra-grid { grid-template-columns: 1fr; }
+        }
         @media (max-width: 768px) {
             .header { padding: 14px 16px; }
             .header h1 { font-size: 20px; }
@@ -305,6 +399,7 @@
         </div>
         <div>
             <a href="/monitor/ml/dashboard/" style="margin-right:8px;">🔮 ML Predictions</a>
+            <a href="/monitor/infra/register-target/" style="margin-right:8px;">Infra Register</a>
             <a href="{% url 'sqlserver_dashboard' %}" style="margin-right:8px;">SQL Server Dashboard</a>
             <a href="{% url 'notifications' %}" style="margin-right:8px;">Notifications</a>
             <a href="#" onclick="toggleTheme();return false;" style="margin-right:8px;">Theme</a>
@@ -375,163 +470,142 @@
         <div class="platform-nav">
             <div class="nav-head">
                 <h2>Platform Navigator</h2>
-                <div class="nav-sub">Quick path: Infra -> Cloud Provider -> Register / Inventory / Cost</div>
+                <div class="nav-sub">Navigation to separate pages</div>
             </div>
             <div class="nav-grid">
                 <div class="nav-card">
-                    <h3>Infra</h3>
-                    <ul class="nav-mini-list">
-                        <li>On Premise: <a href="{% url 'dashboard' %}?instance_type=Application&hours={{ hours }}">Application</a>, <a href="{% url 'dashboard' %}?instance_type=Oracle&hours={{ hours }}">DB</a></li>
-                        <li>FINOPS</li>
-                    </ul>
-                    <div class="cloud-grid">
-                        <div class="cloud-tile oracle">
-                            <div class="cloud-title">
-                                <span class="cloud-id">
-                                    <img class="cloud-logo" src="https://cdn.simpleicons.org/oracle/C74634" alt="Oracle logo" onerror="this.style.display='none'; this.nextElementSibling.style.display='inline-block';">
-                                    <span class="cloud-dot oracle" style="display:none;"></span>
-                                    <span class="cloud-name">Oracle</span>
-                                </span>
-                                <span class="nav-pill">Accounts {{ cloud_counts.oracle_accounts }}</span>
-                            </div>
-                            <div class="cloud-actions">
-                                <a href="{% url 'oracle_cloud_register' %}">Register</a>
-                                <a href="{% url 'oracle_cloud_inventory' %}">Inventory</a>
-                                <a href="{% url 'oracle_cloud_cost_dashboard' %}">Cost</a>
-                            </div>
-                            <div class="nav-kpi">
-                                <span class="nav-pill">Tenancies {{ cloud_counts.oracle_tenancies }}</span>
-                                <span class="nav-pill">Compartments {{ cloud_counts.oracle_compartments }}</span>
-                                <span class="nav-pill">Resources {{ cloud_counts.oracle_resources }}</span>
-                            </div>
-                        </div>
-                        <div class="cloud-tile azure">
-                            <div class="cloud-title">
-                                <span class="cloud-id">
-                                    <img class="cloud-logo" src="https://cdn.simpleicons.org/microsoftazure/0078D4" alt="Azure logo" onerror="this.style.display='none'; this.nextElementSibling.style.display='inline-block';">
-                                    <span class="cloud-dot azure" style="display:none;"></span>
-                                    <span class="cloud-name">Azure</span>
-                                </span>
-                                <span class="nav-pill">Accounts {{ cloud_counts.azure_accounts }}</span>
-                            </div>
-                            <div class="cloud-actions">
-                                <a href="{% url 'azure_cloud_register' %}">Register</a>
-                                <a href="{% url 'azure_cloud_inventory' %}">Inventory</a>
-                                <a href="{% url 'azure_cloud_cost_dashboard' %}">Cost</a>
-                            </div>
-                            <div class="nav-kpi">
-                                <span class="nav-pill">Resources {{ cloud_counts.azure_resources }}</span>
-                            </div>
-                        </div>
-                        <div class="cloud-tile aws">
-                            <div class="cloud-title">
-                                <span class="cloud-id">
-                                    <img class="cloud-logo" src="https://cdn.simpleicons.org/amazonaws/FF9900" alt="AWS logo" onerror="this.style.display='none'; this.nextElementSibling.style.display='inline-block';">
-                                    <span class="cloud-dot aws" style="display:none;"></span>
-                                    <span class="cloud-name">AWS</span>
-                                </span>
-                                <span class="nav-pill">Accounts {{ cloud_counts.aws_accounts }}</span>
-                            </div>
-                            <div class="cloud-actions">
-                                <a href="{% url 'aws_cloud_register' %}">Register</a>
-                                <a href="{% url 'aws_cloud_inventory' %}">Inventory</a>
-                                <a href="{% url 'aws_cloud_cost_dashboard' %}">Cost</a>
-                            </div>
-                            <div class="nav-kpi">
-                                <span class="nav-pill">Resources {{ cloud_counts.aws_resources }}</span>
-                            </div>
-                        </div>
+                    <h3>Infra Drilldown</h3>
+                    <div class="small" style="margin-bottom:8px;">
+                        Registered Targets {{ registered_target_count }} |
+                        <a href="/monitor/infra/instances/">View Full Instance List</a>
+                    </div>
+                    <div class="panel">
+                        <table style="min-width: 860px;">
+                            <thead>
+                                <tr>
+                                    <th>Instance Name</th>
+                                    <th>Status</th>
+                                    <th>Issues Identified</th>
+                                    <th>Application</th>
+                                    <th>Database</th>
+                                    <th>Other Services</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for infra in infra_agents %}
+                                <tr>
+                                    <td><a class="agent-link" href="{% url 'infra_instance_detail' infra.agent_name %}">{{ infra.agent_name }}</a></td>
+                                    <td>
+                                        {% if infra.is_online %}
+                                        <span class="status"><span class="dot online"></span>Online</span>
+                                        {% else %}
+                                        <span class="status"><span class="dot offline"></span>Offline</span>
+                                        {% endif %}
+                                    </td>
+                                    <td>{{ infra.issue_count }}</td>
+                                    <td>{{ infra.application_count }}</td>
+                                    <td>{{ infra.database_count }}</td>
+                                    <td>{{ infra.service_count }}</td>
+                                    <td>
+                                        <a class="agent-link" href="{% url 'infra_instance_detail' infra.agent_name %}">Open</a> |
+                                        <a class="agent-link" href="/monitor/dashboard/?infra_action=remove&infra_agent={{ infra.agent_name|urlencode }}">Remove</a>
+                                    </td>
+                                </tr>
+                                {% empty %}
+                                <tr><td colspan="7" class="small">No infra instances available for current filter.</td></tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="nav-card">
+                    <h3>FINOPS</h3>
+                    <div class="panel">
+                        <table style="min-width: 760px;">
+                            <thead>
+                                <tr>
+                                    <th>Cloud Instance</th>
+                                    <th>Name</th>
+                                    <th>Accounts</th>
+                                    <th>Resources</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for row in finops_rows %}
+                                <tr>
+                                    <td>{{ row.provider }}</td>
+                                    <td>{{ row.provider }} Cloud</td>
+                                    <td>{{ row.accounts }}</td>
+                                    <td>{{ row.resources }}</td>
+                                    <td>
+                                        <a class="agent-link" href="{{ row.register_url }}">Register</a> |
+                                        <a class="agent-link" href="{{ row.inventory_url }}">Inventory</a> |
+                                        <a class="agent-link" href="{{ row.cost_url }}">Cost</a>
+                                    </td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
                     </div>
                 </div>
 
                 <div class="nav-card">
                     <h3>Integration</h3>
-                    <ul class="nav-tree">
-                        <li><a href="{% url 'notifications' %}">Alert Integrations</a></li>
-                        <li>Ticketing / Webhooks (Phase 2)</li>
-                        <li>SIEM / Log Forwarding (Phase 2)</li>
-                    </ul>
+                    <div class="panel">
+                        <table style="min-width: 760px;">
+                            <thead>
+                                <tr>
+                                    <th>Integration</th>
+                                    <th>Status</th>
+                                    <th>Metric</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for row in integration_rows %}
+                                <tr>
+                                    <td>{{ row.name }}</td>
+                                    <td>{{ row.status }}</td>
+                                    <td>{{ row.metric_label }}: {{ row.metric }}</td>
+                                    <td><a class="agent-link" href="{{ row.url }}">Open</a></td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
 
                 <div class="nav-card">
                     <h3>Compliance</h3>
-                    <ul class="nav-tree">
-                        <li><a href="{% url 'status_breakdown' 'critical' %}?hours={{ hours }}">Critical Control View</a></li>
-                        <li>SLA + Uptime Reports (Phase 2)</li>
-                        <li>Audit Trail Exports (Phase 2)</li>
-                    </ul>
+                    <div class="panel">
+                        <table style="min-width: 760px;">
+                            <thead>
+                                <tr>
+                                    <th>Control</th>
+                                    <th>Value</th>
+                                    <th>Status</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for row in compliance_rows %}
+                                <tr>
+                                    <td>{{ row.control }}</td>
+                                    <td>{{ row.value }}</td>
+                                    <td>{{ row.status }}</td>
+                                    <td><a class="agent-link" href="{{ row.url }}">Open</a></td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
             </div>
         </div>
 
-        <div class="panel">
-            <table>
-                <thead>
-                    <tr>
-                        <th>Agent Name</th>
-                        <th>Hostname</th>
-                        <th>IP Address</th>
-                        <th>Operating System</th>
-                        <th>DB Type</th>
-                        <th>Agent Version</th>
-                        <th>Environment</th>
-                        <th>Instance Type</th>
-                        <th>Last Heartbeat</th>
-                        <th>Status</th>
-                        <th>Current Uptime</th>
-                        <th>Offline Since</th>
-                        <th>Offline Duration</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for a in agent_overview %}
-                    <tr>
-                        <td>
-                            {% if a.db_type == 'SQLServer' %}
-                            <a class="agent-link" href="{% url 'sqlserver_agent_detail' a.agent_name %}">{{ a.agent_name }}</a>
-                            {% else %}
-                            <a class="agent-link" href="{% url 'agent_detail' a.agent_name %}">{{ a.agent_name }}</a>
-                            {% endif %}
-                        </td>
-                        <td>{{ a.hostname|default:"-" }}</td>
-                        <td>{{ a.ip_address|default:"-" }}</td>
-                        <td>{{ a.os_type|default:"-" }}</td>
-                        <td>{{ a.db_type|default:"Oracle" }}</td>
-                        <td>{{ a.agent_version|default:"-" }}</td>
-                        <td>
-                            {% if a.environment == 'Production' %}
-                            <span class="badge prod">Production</span>
-                            {% elif a.environment == 'UAT' %}
-                            <span class="badge uat">UAT</span>
-                            {% else %}
-                            <span class="badge dev">Development</span>
-                            {% endif %}
-                        </td>
-                        <td>{{ a.instance_type|default:"-" }}</td>
-                        <td>{{ a.last_heartbeat|date:"Y-m-d H:i:s"|default:"-" }}</td>
-                        <td>
-                            {% if a.is_online %}
-                            <span class="status"><span class="dot online"></span>Online</span>
-                            {% else %}
-                            <span class="status"><span class="dot offline"></span>Offline</span>
-                            {% endif %}
-                        </td>
-                        <td>{{ a.current_uptime }}</td>
-                        <td>{% if a.offline_since %}{{ a.offline_since|date:"Y-m-d H:i:s" }}{% else %}<span class="small">-</span>{% endif %}</td>
-                        <td>
-                            {% if not a.is_online %}
-                            <span class="offline-duration" data-offline-seconds="{{ a.offline_seconds }}">{{ a.offline_duration }}</span>
-                            {% else %}
-                            <span class="small">-</span>
-                            {% endif %}
-                        </td>
-                    </tr>
-                    {% empty %}
-                    <tr><td colspan="13">No agents found for selected filters.</td></tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
     </div>
 
     <script>

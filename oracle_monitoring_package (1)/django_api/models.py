@@ -24,6 +24,7 @@ class Agent(models.Model):
     auth_token = models.CharField(max_length=128, blank=True, default="")
     db_type = models.CharField(max_length=32, choices=DB_TYPE_CHOICES, default="Oracle")
     environment = models.CharField(max_length=32, choices=ENV_CHOICES, default="Development")
+    infra_monitoring_enabled = models.BooleanField(default=True)
     last_heartbeat = models.DateTimeField(null=True, blank=True)
     last_seen_uptime = models.BigIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -477,6 +478,39 @@ class CloudAccount(models.Model):
             models.Index(fields=["account_name"]),
         ]
         ordering = ["provider", "account_name"]
+
+
+class RegisteredInfraTarget(models.Model):
+    TARGET_CHOICES = [
+        ("database", "Database"),
+        ("application", "Application"),
+        ("service", "Service"),
+    ]
+
+    STATUS_CHOICES = [
+        ("Pending", "Pending"),
+        ("Monitoring", "Monitoring"),
+        ("Disabled", "Disabled"),
+    ]
+
+    agent = models.ForeignKey(Agent, on_delete=models.CASCADE, related_name="registered_targets")
+    target_type = models.CharField(max_length=32, choices=TARGET_CHOICES)
+    target_name = models.CharField(max_length=255)
+    target_subtype = models.CharField(max_length=64, blank=True, default="")
+    source = models.CharField(max_length=64, blank=True, default="auto_detected")
+    details = models.JSONField(default=dict, blank=True)
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES, default="Monitoring")
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("agent", "target_type", "target_name", "target_subtype")
+        indexes = [
+            models.Index(fields=["agent", "target_type", "is_active"]),
+            models.Index(fields=["target_name"]),
+        ]
+        ordering = ["agent__agent_name", "target_type", "target_name"]
 
 
 class OracleTenancy(models.Model):

@@ -20,7 +20,8 @@ from .models import (
     Agent, AgentHeartbeat, SystemMetric, InstanceMetric, ProcessSample, ServiceStatus,
     Incident, DowntimeHistory, SLASummary, WebNotification,
     AgentMetric, WaitEventMetric, SqlPerformanceMetric, WaitSqlSample, OracleDbSnapshot, SqlServerDbSnapshot,
-    RCAReport, CloudAccount, OracleTenancy, OracleCompartment, OracleResource, AwsResource, AzureResource
+    RCAReport, CloudAccount, OracleTenancy, OracleCompartment, OracleResource, AwsResource, AzureResource,
+    RegisteredInfraTarget
 )
 from datetime import datetime, date, time, timedelta, timezone as dt_timezone
 from collections import defaultdict
@@ -32,6 +33,8 @@ import csv
 import json
 import os
 import re
+import time
+import random
 
 
 @api_view(['POST'])
@@ -97,6 +100,9 @@ def receive_agent_data(request):
             if env not in ("Production", "UAT", "Development"):
                 env = "Development"
             agent_obj.environment = env
+            # Auto re-register agent in infra monitoring when it starts sending data again.
+            if not agent_obj.infra_monitoring_enabled:
+                agent_obj.infra_monitoring_enabled = True
             agent_obj.last_heartbeat = sample_time
             agent_obj.last_seen_uptime = int(data["uptime"])
             agent_obj.save()
@@ -492,6 +498,74 @@ def _severity_rank(level):
 
 def _max_severity(a, b):
     return a if _severity_rank(a) >= _severity_rank(b) else b
+
+
+def _build_agent_infra_components(agent, reg_set=None):
+    reg_set = reg_set or set()
+
+    latest_instances = []
+    seen_instances = set()
+    for inst in InstanceMetric.objects.filter(agent=agent).order_by("-timestamp")[:250]:
+        key = (inst.instance_name or "").strip().lower()
+        if not key or key in seen_instances:
+            continue
+        seen_instances.add(key)
+        latest_instances.append(inst)
+
+    latest_services = []
+    seen_services = set()
+    for svc in ServiceStatus.objects.filter(agent=agent).order_by("-timestamp")[:350]:
+        key = (svc.service_name or "").strip().lower()
+        if not key or key in seen_services:
+            continue
+        seen_services.add(key)
+        latest_services.append(svc)
+
+    databases = []
+    applications = []
+    services = []
+    for inst in latest_instances:
+        entry = {"name": inst.instance_name, "subtype": inst.instance_type, "status": inst.status}
+        if inst.instance_type in {"Oracle", "MySQL"}:
+            databases.append(entry)
+        elif inst.instance_type in {"Application", "Tomcat", "Custom"}:
+            applications.append(entry)
+
+    for svc in latest_services:
+        svc_name = str(svc.service_name or "").strip()
+        svc_lower = svc_name.lower()
+        entry = {"name": svc_name, "subtype": "Service", "status": svc.status}
+        if "tomcat" in svc_lower:
+            applications.append({"name": svc_name, "subtype": "Tomcat", "status": svc.status})
+        elif any(x in svc_lower for x in ["oracle", "tns", "listener", "sql", "postgres", "mysql"]):
+            subtype = "Oracle" if "oracle" in svc_lower or "listener" in svc_lower else "DatabaseService"
+            databases.append({"name": svc_name, "subtype": subtype, "status": svc.status})
+        else:
+            services.append(entry)
+
+    def _unique_items(items):
+        out = []
+        seen = set()
+        for it in items:
+            key = (str(it.get("name") or "").strip().lower(), str(it.get("subtype") or "").strip().lower())
+            if not key[0] or key in seen:
+                continue
+            seen.add(key)
+            out.append(it)
+        return out
+
+    databases = _unique_items(databases)
+    applications = _unique_items(applications)
+    services = _unique_items(services)
+
+    for d in databases:
+        d["is_registered"] = ("database", d["name"].strip().lower(), d["subtype"].strip().lower()) in reg_set
+    for a in applications:
+        a["is_registered"] = ("application", a["name"].strip().lower(), a["subtype"].strip().lower()) in reg_set
+    for s in services:
+        s["is_registered"] = ("service", s["name"].strip().lower(), s["subtype"].strip().lower()) in reg_set
+
+    return {"databases": databases, "applications": applications, "services": services}
 
 
 def _assess_agent_sections(snapshot, top_sql):
@@ -1157,6 +1231,15 @@ def _oracle_auto_discover(account, tenancy_obj=None):
 @login_required(login_url='login')
 @role_required(["Admin", "Operator", "Viewer"])
 def dashboard(request):
+    infra_action = (request.GET.get("infra_action") or "").strip().lower()
+    infra_agent_name = (request.GET.get("infra_agent") or "").strip()
+    if infra_action in {"remove", "restore"} and infra_agent_name:
+        agent_obj = Agent.objects.filter(agent_name=infra_agent_name).first()
+        if agent_obj:
+            agent_obj.infra_monitoring_enabled = infra_action == "restore"
+            agent_obj.save(update_fields=["infra_monitoring_enabled", "updated_at"])
+        return redirect("/monitor/dashboard/")
+
     hours = int(request.GET.get('hours', 24))
     start_time, end_time = get_time_range(hours)
 
@@ -1165,14 +1248,18 @@ def dashboard(request):
     status_filter = request.GET.get('status', '').strip().lower()
     instance_type_filter = request.GET.get('instance_type', '').strip()
 
-    agents_qs = Agent.objects.all().order_by('agent_name')
+    agents_qs = Agent.objects.filter(infra_monitoring_enabled=True).order_by('agent_name')
     if env_filter:
         agents_qs = agents_qs.filter(environment=env_filter)
     if os_filter:
         agents_qs = agents_qs.filter(os_type=os_filter)
     
     # Get metrics
-    metrics = AgentMetric.objects.filter(timestamp__range=[start_time, end_time]).order_by('-timestamp')
+    agent_name_scope = list(agents_qs.values_list("agent_name", flat=True))
+    metrics = AgentMetric.objects.filter(
+        timestamp__range=[start_time, end_time],
+        agent_name__in=agent_name_scope,
+    ).order_by('-timestamp')
     
     # Latest metric per agent in this time range
     latest_by_agent = {}
@@ -1319,6 +1406,42 @@ def dashboard(request):
         'host_cpu': [m.host_cpu for m in comparison_agents],
     }
     
+    infra_agents = []
+    infra_source_qs = agents_qs.filter(infra_monitoring_enabled=True)
+    if not infra_source_qs.exists():
+        infra_source_qs = Agent.objects.filter(infra_monitoring_enabled=True).order_by("agent_name")
+    registered_targets_by_agent = defaultdict(set)
+    for rt in RegisteredInfraTarget.objects.filter(is_active=True).values("agent_id", "target_type", "target_name", "target_subtype"):
+        key = (
+            rt["target_type"],
+            str(rt["target_name"] or "").strip().lower(),
+            str(rt["target_subtype"] or "").strip().lower(),
+        )
+        registered_targets_by_agent[rt["agent_id"]].add(key)
+
+    for agent in infra_source_qs:
+        hb = agent.last_heartbeat
+        is_online = bool(hb and (now - hb).total_seconds() <= 120)
+        reg_set = registered_targets_by_agent.get(agent.id, set())
+        components = _build_agent_infra_components(agent, reg_set=reg_set)
+        databases = components["databases"]
+        applications = components["applications"]
+        services = components["services"]
+
+        issue_count = Incident.objects.filter(agent=agent, is_active=True).count()
+        infra_agents.append({
+            "agent_name": agent.agent_name,
+            "is_online": is_online,
+            "status": "Online" if is_online else "Offline",
+            "issue_count": issue_count,
+            "database_count": len(databases),
+            "application_count": len(applications),
+            "service_count": len(services),
+            "applications": applications[:12],
+            "databases": databases[:12],
+            "services": services[:15],
+        })
+
     context = {
         'metrics': metrics[:10],
         'agent_overview': agent_overview,
@@ -1351,9 +1474,326 @@ def dashboard(request):
             'aws_accounts': CloudAccount.objects.filter(provider="AWS", is_active=True).count(),
             'aws_resources': AwsResource.objects.count(),
         },
+        'finops_rows': [
+            {
+                "provider": "Oracle",
+                "accounts": CloudAccount.objects.filter(provider="Oracle", is_active=True).count(),
+                "resources": OracleResource.objects.count(),
+                "register_url": "/monitor/cloud/oracle/register/",
+                "inventory_url": "/monitor/cloud/oracle/",
+                "cost_url": "/monitor/cloud/oracle/cost/",
+            },
+            {
+                "provider": "Azure",
+                "accounts": CloudAccount.objects.filter(provider="Azure", is_active=True).count(),
+                "resources": AzureResource.objects.count(),
+                "register_url": "/monitor/cloud/azure/register/",
+                "inventory_url": "/monitor/cloud/azure/",
+                "cost_url": "/monitor/cloud/azure/cost/",
+            },
+            {
+                "provider": "AWS",
+                "accounts": CloudAccount.objects.filter(provider="AWS", is_active=True).count(),
+                "resources": AwsResource.objects.count(),
+                "register_url": "/monitor/cloud/aws/register/",
+                "inventory_url": "/monitor/cloud/aws/",
+                "cost_url": "/monitor/cloud/aws/cost/",
+            },
+        ],
+        'integration_rows': [
+            {
+                "name": "Web Notifications",
+                "status": "Active",
+                "metric": WebNotification.objects.filter(is_read=False).count(),
+                "metric_label": "Unread",
+                "url": "/monitor/notifications/",
+            },
+            {
+                "name": "Incident Pipeline",
+                "status": "Active",
+                "metric": Incident.objects.filter(is_active=True).count(),
+                "metric_label": "Open Incidents",
+                "url": "/monitor/issues/",
+            },
+            {
+                "name": "Agent Ingest API",
+                "status": "Active",
+                "metric": Agent.objects.count(),
+                "metric_label": "Registered Agents",
+                "url": "/monitor/dashboard/",
+            },
+        ],
+        'compliance_rows': [
+            {
+                "control": "Critical Exposure",
+                "value": health_counts.get("critical", 0),
+                "status": "Needs Action" if health_counts.get("critical", 0) > 0 else "Good",
+                "url": f"/monitor/dashboard/status/critical/?hours={hours}",
+            },
+            {
+                "control": "Warning Exposure",
+                "value": health_counts.get("warning", 0),
+                "status": "Watch" if health_counts.get("warning", 0) > 0 else "Good",
+                "url": f"/monitor/dashboard/status/warning/?hours={hours}",
+            },
+            {
+                "control": "Offline Agents",
+                "value": offline_count,
+                "status": "Needs Action" if offline_count > 0 else "Good",
+                "url": "/monitor/dashboard/?status=offline",
+            },
+        ],
+        'infra_agents': infra_agents,
+        'registered_target_count': RegisteredInfraTarget.objects.filter(is_active=True).count(),
     }
     
     return render(request, 'dashboard.html', context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+@require_http_methods(["GET", "POST"])
+def infra_target_register(request):
+    message = ""
+    error = ""
+    prefill = {
+        "agent_name": (request.GET.get("agent") or "").strip(),
+        "target_type": (request.GET.get("target_type") or "").strip().lower(),
+        "target_name": (request.GET.get("target_name") or "").strip(),
+        "target_subtype": (request.GET.get("target_subtype") or "").strip(),
+    }
+    if prefill["target_type"] not in {"database", "application", "service"}:
+        prefill["target_type"] = "database"
+
+    if request.method == "POST":
+        try:
+            agent_name = (request.POST.get("agent_name") or "").strip()
+            target_type = (request.POST.get("target_type") or "").strip().lower()
+            target_name = (request.POST.get("target_name") or "").strip()
+            target_subtype = (request.POST.get("target_subtype") or "").strip()
+            status = (request.POST.get("status") or "Monitoring").strip()
+            source = (request.POST.get("source") or "manual_register").strip()
+            notes = (request.POST.get("notes") or "").strip()
+            if target_type not in {"database", "application", "service"}:
+                raise ValueError("Invalid target type.")
+            if not agent_name or not target_name:
+                raise ValueError("Agent and target name are required.")
+            agent = Agent.objects.get(agent_name=agent_name)
+            obj, created = RegisteredInfraTarget.objects.update_or_create(
+                agent=agent,
+                target_type=target_type,
+                target_name=target_name,
+                target_subtype=target_subtype,
+                defaults={
+                    "status": status if status in {"Pending", "Monitoring", "Disabled"} else "Monitoring",
+                    "source": source or "manual_register",
+                    "details": {"notes": notes},
+                    "is_active": True,
+                },
+            )
+            # If Oracle DB is registered from infra, bind it to an Oracle monitor agent target.
+            if target_type == "database" and target_subtype.strip().lower() == "oracle":
+                linked_oracle = (
+                    Agent.objects.filter(
+                        db_type="Oracle",
+                        hostname=agent.hostname,
+                        infra_monitoring_enabled=True,
+                    )
+                    .exclude(agent_name=agent.agent_name)
+                    .order_by("-last_heartbeat", "agent_name")
+                    .first()
+                )
+
+                monitor_meta = {"provider": "Oracle", "target_name": target_name}
+                if linked_oracle:
+                    monitor_meta["mode"] = "linked_existing_agent"
+                    monitor_meta["linked_agent_name"] = linked_oracle.agent_name
+                    obj.status = "Monitoring"
+                    obj.details = {"notes": notes, "monitoring": monitor_meta}
+                    obj.save(update_fields=["status", "details", "updated_at"])
+                    message = (
+                        f"{'Registered' if created else 'Updated'} Oracle DB target '{obj.target_name}' and linked "
+                        f"to Oracle monitor agent '{linked_oracle.agent_name}'."
+                    )
+                else:
+                    base_name = f"{agent.agent_name}_{re.sub(r'[^A-Za-z0-9_]+', '_', target_name).strip('_')}_oracle"
+                    base_name = base_name[:90] if base_name else f"{agent.agent_name}_oracle"
+                    candidate = base_name
+                    suffix = 1
+                    while Agent.objects.filter(agent_name=candidate).exists():
+                        suffix += 1
+                        candidate = f"{base_name[:80]}_{suffix}"
+                    monitor_agent, was_created = Agent.objects.get_or_create(
+                        agent_name=candidate,
+                        defaults={
+                            "hostname": agent.hostname,
+                            "ip_address": agent.ip_address,
+                            "os_type": agent.os_type,
+                            "agent_version": "pending-oracle-agent",
+                            "db_type": "Oracle",
+                            "environment": agent.environment,
+                            "infra_monitoring_enabled": True,
+                        },
+                    )
+                    monitor_meta["mode"] = "placeholder_agent"
+                    monitor_meta["linked_agent_name"] = monitor_agent.agent_name
+                    monitor_meta["placeholder_created"] = bool(was_created)
+                    obj.status = "Pending"
+                    obj.details = {"notes": notes, "monitoring": monitor_meta}
+                    obj.save(update_fields=["status", "details", "updated_at"])
+                    message = (
+                        f"{'Registered' if created else 'Updated'} Oracle DB target '{obj.target_name}'. "
+                        f"Provisioned monitor agent '{monitor_agent.agent_name}'. "
+                        f"Run oracle agent with ACTMON_AGENT_NAME={monitor_agent.agent_name} to start metrics."
+                    )
+            else:
+                message = f"{'Registered' if created else 'Updated'} target '{obj.target_name}' for agent '{agent.agent_name}'."
+            prefill = {
+                "agent_name": agent.agent_name,
+                "target_type": obj.target_type,
+                "target_name": obj.target_name,
+                "target_subtype": obj.target_subtype,
+            }
+        except Exception as ex:
+            error = str(ex)
+
+    registered_targets = RegisteredInfraTarget.objects.select_related("agent").order_by("-updated_at")[:200]
+    context = {
+        "message": message,
+        "error": error,
+        "prefill": prefill,
+        "agents": Agent.objects.order_by("agent_name"),
+        "registered_targets": registered_targets,
+    }
+    return render(request, "infra_target_register.html", context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def infra_instances_overview(request):
+    infra_action = (request.GET.get("infra_action") or "").strip().lower()
+    infra_agent_name = (request.GET.get("infra_agent") or "").strip()
+    if infra_action in {"remove", "restore"} and infra_agent_name:
+        agent_obj = Agent.objects.filter(agent_name=infra_agent_name).first()
+        if agent_obj:
+            agent_obj.infra_monitoring_enabled = infra_action == "restore"
+            agent_obj.save(update_fields=["infra_monitoring_enabled", "updated_at"])
+        next_qs = []
+        keep_status = (request.GET.get("status") or "").strip().lower()
+        keep_removed = (request.GET.get("show_removed") or "").strip()
+        if keep_status:
+            next_qs.append(f"status={keep_status}")
+        if keep_removed:
+            next_qs.append(f"show_removed={keep_removed}")
+        next_url = "/monitor/infra/instances/"
+        if next_qs:
+            next_url = f"{next_url}?{'&'.join(next_qs)}"
+        return redirect(next_url)
+
+    status_filter = (request.GET.get("status") or "").strip().lower()
+    show_removed = (request.GET.get("show_removed") or "").strip() == "1"
+    now = timezone.now()
+    rows = []
+    agents_qs = Agent.objects.all().order_by("agent_name")
+    if not show_removed:
+        agents_qs = agents_qs.filter(infra_monitoring_enabled=True)
+    for agent in agents_qs:
+        hb = agent.last_heartbeat
+        is_online = bool(hb and (now - hb).total_seconds() <= 120)
+        if status_filter == "online" and not is_online:
+            continue
+        if status_filter == "offline" and is_online:
+            continue
+        comps = _build_agent_infra_components(agent, reg_set=set())
+        rows.append(
+            {
+                "agent_name": agent.agent_name,
+                "is_online": is_online,
+                "status": "Online" if is_online else "Offline",
+                "issue_count": Incident.objects.filter(agent=agent, is_active=True).count(),
+                "target_count": RegisteredInfraTarget.objects.filter(agent=agent, is_active=True).count(),
+                "database_count": len(comps["databases"]),
+                "application_count": len(comps["applications"]),
+                "service_count": len(comps["services"]),
+                "last_heartbeat": hb,
+                "infra_monitoring_enabled": bool(agent.infra_monitoring_enabled),
+            }
+        )
+    context = {
+        "instances": rows,
+        "status_filter": status_filter,
+        "show_removed": show_removed,
+        "online_count": sum(1 for r in rows if r["is_online"]),
+        "offline_count": sum(1 for r in rows if not r["is_online"]),
+    }
+    return render(request, "infra_instances.html", context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def infra_toggle_monitoring(request, agent_name):
+    agent = get_object_or_404(Agent, agent_name=agent_name)
+    enabled = (request.GET.get("enabled") or "").strip()
+    if enabled == "1":
+        agent.infra_monitoring_enabled = True
+    elif enabled == "0":
+        agent.infra_monitoring_enabled = False
+    agent.save(update_fields=["infra_monitoring_enabled", "updated_at"])
+    next_url = (request.GET.get("next") or "").strip() or "/monitor/dashboard/"
+    return redirect(next_url)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def infra_instance_detail(request, agent_name):
+    agent = get_object_or_404(Agent, agent_name=agent_name)
+    infra_action = (request.GET.get("infra_action") or "").strip().lower()
+    if infra_action in {"remove", "restore"}:
+        agent.infra_monitoring_enabled = infra_action == "restore"
+        agent.save(update_fields=["infra_monitoring_enabled", "updated_at"])
+        return redirect(f"/monitor/infra/instance/{agent_name}/")
+
+    now = timezone.now()
+    hb = agent.last_heartbeat
+    is_online = bool(hb and (now - hb).total_seconds() <= 120)
+    reg_set = set()
+    for rt in RegisteredInfraTarget.objects.filter(agent=agent, is_active=True).values("target_type", "target_name", "target_subtype"):
+        reg_set.add(
+            (
+                str(rt["target_type"] or "").strip().lower(),
+                str(rt["target_name"] or "").strip().lower(),
+                str(rt["target_subtype"] or "").strip().lower(),
+            )
+        )
+    components = _build_agent_infra_components(agent, reg_set=reg_set)
+    db_reg_index = {}
+    for rt in RegisteredInfraTarget.objects.filter(agent=agent, is_active=True, target_type="database"):
+        key = (str(rt.target_name or "").strip().lower(), str(rt.target_subtype or "").strip().lower())
+        db_reg_index[key] = rt
+    for db in components["databases"]:
+        key = (str(db.get("name") or "").strip().lower(), str(db.get("subtype") or "").strip().lower())
+        rt = db_reg_index.get(key)
+        if not rt:
+            continue
+        details = rt.details or {}
+        monitoring = details.get("monitoring", {}) if isinstance(details, dict) else {}
+        linked_agent_name = str(monitoring.get("linked_agent_name") or "").strip()
+        if linked_agent_name:
+            db["monitor_agent_name"] = linked_agent_name
+            db["monitor_mode"] = monitoring.get("mode") or ""
+
+    active_issues = Incident.objects.filter(agent=agent, is_active=True).order_by("-start_time")[:30]
+    context = {
+        "agent": agent,
+        "is_online": is_online,
+        "infra_monitoring_enabled": bool(agent.infra_monitoring_enabled),
+        "active_issues": active_issues,
+        "databases": components["databases"],
+        "applications": components["applications"],
+        "services": components["services"],
+        "registered_targets": RegisteredInfraTarget.objects.filter(agent=agent, is_active=True).order_by("target_type", "target_name"),
+    }
+    return render(request, "infra_instance_detail.html", context)
 
 
 @login_required(login_url='login')
@@ -1526,28 +1966,22 @@ def _azure_auto_discover(account):
 
 
 def _fetch_azure_actual_cost_by_service(account, start_utc, end_utc):
-    try:
-        from azure.identity import ClientSecretCredential
-        from azure.mgmt.costmanagement import CostManagementClient
-    except Exception as ex:
-        raise RuntimeError(f"Azure Cost Management SDK not available: {ex}")
-
     tenant_id = (account.azure_tenant_id or "").strip()
     subscription_id = (account.azure_subscription_id or "").strip()
     client_id = (account.azure_client_id or "").strip()
     client_secret = (account.azure_client_secret or "").strip()
-    if not tenant_id or not subscription_id or not client_id or not client_secret:
+    scopes = _azure_cost_scopes_for_account(account)
+    if not tenant_id or not client_id or not client_secret:
         raise RuntimeError("Missing Azure credentials for cost API.")
+    if not scopes:
+        raise RuntimeError("Missing Azure subscription or billing scope for cost API.")
 
-    credential = ClientSecretCredential(tenant_id=tenant_id, client_id=client_id, client_secret=client_secret)
-    client = CostManagementClient(credential=credential)
-    scope = f"/subscriptions/{subscription_id}"
     time_from = start_utc.date().isoformat()
     time_to = end_utc.date().isoformat()
     query = {
         "type": "ActualCost",
         "timeframe": "Custom",
-        "time_period": {"from": time_from, "to": time_to},
+        "timePeriod": {"from": f"{time_from}T00:00:00Z", "to": f"{time_to}T23:59:59Z"},
         "dataset": {
             "granularity": "None",
             "aggregation": {"totalCost": {"name": "Cost", "function": "Sum"}},
@@ -1557,17 +1991,38 @@ def _fetch_azure_actual_cost_by_service(account, start_utc, end_utc):
             ],
         },
     }
-    try:
-        result = client.query.usage(scope=scope, parameters=query)
-    except Exception as ex:
-        raise RuntimeError(f"Azure Cost API query failed: {ex}")
+    payload = None
+    last_error = None
+    preferred_error = None
+    for scope in scopes:
+        try:
+            payload = _azure_cost_query_rest(
+                tenant_id=tenant_id,
+                client_id=client_id,
+                client_secret=client_secret,
+                scope=scope,
+                body=query,
+            )
+            break
+        except Exception as ex:
+            last_error = ex
+            msg = str(ex).lower()
+            if ("rbacaccessdenied" in msg or "missing billing-scope rbac permission" in msg) and preferred_error is None:
+                preferred_error = ex
+            continue
+    if payload is None:
+        chosen = preferred_error or last_error
+        raise RuntimeError(f"Azure Cost API query failed: {chosen}")
 
-    columns = [str(getattr(c, "name", "") or "") for c in (result.columns or [])]
+    props = payload.get("properties") if isinstance(payload, dict) else None
+    if not isinstance(props, dict):
+        props = payload if isinstance(payload, dict) else {}
+    columns = [str((c or {}).get("name", "") or "") for c in (props.get("columns") or [])]
     idx_service = columns.index("ServiceName") if "ServiceName" in columns else None
     idx_region = columns.index("ResourceLocation") if "ResourceLocation" in columns else None
     idx_cost = columns.index("Cost") if "Cost" in columns else None
     merged = defaultdict(float)
-    for row in (result.rows or []):
+    for row in (props.get("rows") or []):
         service = str(row[idx_service]) if idx_service is not None and idx_service < len(row) else "Unknown Service"
         region = str(row[idx_region]) if idx_region is not None and idx_region < len(row) else "Unknown Region"
         amount = float(row[idx_cost]) if idx_cost is not None and idx_cost < len(row) else 0.0
@@ -1575,6 +2030,336 @@ def _fetch_azure_actual_cost_by_service(account, start_utc, end_utc):
     rows = [{"service": s, "region": r, "amount": a, "currency": "USD"} for (s, r), a in merged.items()]
     rows.sort(key=lambda x: x["amount"], reverse=True)
     return {"rows": rows, "currency": "USD", "total": sum(x["amount"] for x in rows), "start": start_utc, "end": end_utc}
+
+
+def _azure_cost_scopes_for_account(account):
+    def _normalize_scope(raw):
+        s = str(raw or "").strip().strip("'\"")
+        if not s:
+            return ""
+        if s.lower().startswith("https://management.azure.com/"):
+            s = "/" + s.split("https://management.azure.com/", 1)[1].lstrip("/")
+        if not s.startswith("/"):
+            s = "/" + s
+        return s
+
+    scopes = []
+    notes = str(account.notes or "")
+    explicit = []
+    for m in re.finditer(r"(?im)\bazure_cost_scope\s*=\s*([^\r\n;]+)", notes):
+        explicit.append(m.group(1).strip())
+    for m in re.finditer(r"(?im)\bazure_cost_scopes\s*=\s*([^\r\n]+)", notes):
+        tail = m.group(1).strip()
+        explicit.extend([x.strip() for x in re.split(r"[,\s;]+", tail) if x.strip()])
+    for s in explicit:
+        n = _normalize_scope(s)
+        if n:
+            scopes.append(n)
+    auto_discovered = _azure_discover_billing_scopes(account)
+    for s in auto_discovered:
+        n = _normalize_scope(s)
+        if n:
+            scopes.append(n)
+    tenant_identifier_scope = _normalize_scope(getattr(account, "tenant_identifier", ""))
+    if tenant_identifier_scope and tenant_identifier_scope.lower().startswith("/providers/microsoft.billing/"):
+        scopes.append(tenant_identifier_scope)
+    sub = str(account.azure_subscription_id or "").strip()
+    if sub:
+        sub_scope = f"/subscriptions/{sub}"
+        if sub_scope not in scopes:
+            scopes.append(sub_scope)
+    deduped = []
+    seen = set()
+    for s in scopes:
+        k = s.lower()
+        if k in seen:
+            continue
+        seen.add(k)
+        deduped.append(s)
+    return deduped
+
+
+def _azure_discover_billing_scopes(account):
+    """
+    Best-effort discovery of billing scopes for Cost Management query.
+    Returns zero or more scope paths like:
+      /providers/Microsoft.Billing/billingAccounts/<id>/billingProfiles/<id>
+    """
+    if str(os.getenv("ACTMON_AZURE_COST_AUTO_DISCOVER_BILLING_SCOPE", "1")).strip() in {"0", "false", "False"}:
+        return []
+
+    tenant_id = (getattr(account, "azure_tenant_id", "") or "").strip()
+    client_id = (getattr(account, "azure_client_id", "") or "").strip()
+    client_secret = (getattr(account, "azure_client_secret", "") or "").strip()
+    if not tenant_id or not client_id or not client_secret:
+        return []
+
+    try:
+        import requests
+        from azure.identity import ClientSecretCredential
+    except Exception:
+        return []
+
+    try:
+        cred = ClientSecretCredential(tenant_id=tenant_id, client_id=client_id, client_secret=client_secret)
+        token = cred.get_token("https://management.azure.com/.default").token
+    except Exception:
+        return []
+
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    timeout = max(int(os.getenv("ACTMON_AZURE_COST_DISCOVERY_TIMEOUT_SEC", "20")), 5)
+    scopes = []
+    seen = set()
+    sub = (getattr(account, "azure_subscription_id", "") or "").strip()
+
+    def _add_scope(scope_path):
+        s = str(scope_path or "").strip()
+        if not s:
+            return
+        if s.lower().startswith("https://management.azure.com/"):
+            s = "/" + s.split("https://management.azure.com/", 1)[1].lstrip("/")
+        if not s.startswith("/"):
+            s = "/" + s
+        k = s.lower()
+        if k in seen:
+            return
+        seen.add(k)
+        scopes.append(s)
+
+    def _get_pages(url):
+        out = []
+        next_url = url
+        # Keep bounded; billing APIs should return small lists.
+        for _ in range(15):
+            try:
+                resp = requests.get(next_url, headers=headers, timeout=timeout)
+            except Exception:
+                break
+            if resp.status_code >= 400:
+                break
+            try:
+                payload = resp.json()
+            except Exception:
+                break
+            vals = payload.get("value")
+            if isinstance(vals, list):
+                out.extend(vals)
+            next_link = payload.get("nextLink")
+            if not next_link:
+                break
+            next_url = next_link
+        return out
+
+    def _get_json(url):
+        try:
+            resp = requests.get(url, headers=headers, timeout=timeout)
+        except Exception:
+            return None
+        if resp.status_code >= 400:
+            return None
+        try:
+            return resp.json()
+        except Exception:
+            return None
+
+    # For offers where billingAccounts listing is empty for this principal, billingProperty
+    # often still reveals usable billing scope IDs.
+    if sub:
+        billing_prop = _get_json(
+            f"https://management.azure.com/subscriptions/{sub}/providers/Microsoft.Billing/billingProperty/default?api-version=2024-04-01"
+        )
+        props = (billing_prop or {}).get("properties") if isinstance(billing_prop, dict) else None
+        if isinstance(props, dict):
+            for key, value in props.items():
+                if not key.lower().endswith("id"):
+                    continue
+                v = str(value or "").strip()
+                if "/providers/microsoft.billing/" in v.lower():
+                    _add_scope(v)
+
+    # Query billing accounts and nested billing profiles.
+    for api_ver in ("2024-04-01", "2020-05-01"):
+        billing_accounts = _get_pages(
+            f"https://management.azure.com/providers/Microsoft.Billing/billingAccounts?api-version={api_ver}"
+        )
+        if not billing_accounts:
+            continue
+        for ba in billing_accounts:
+            ba_id = str((ba or {}).get("id") or "").strip()
+            if not ba_id:
+                continue
+            _add_scope(ba_id)
+            profiles = _get_pages(
+                f"https://management.azure.com{ba_id}/billingProfiles?api-version={api_ver}"
+            )
+            for bp in profiles:
+                _add_scope((bp or {}).get("id"))
+        if scopes:
+            break
+
+    # Prefer billing profile scopes over billing-account and subscription scopes.
+    profile_scopes = [s for s in scopes if "/billingprofiles/" in s.lower()]
+    account_scopes = [s for s in scopes if "/billingaccounts/" in s.lower() and s not in profile_scopes]
+    return profile_scopes + account_scopes
+
+
+def _azure_cost_query_rest(tenant_id, client_id, client_secret, scope, body):
+    try:
+        import requests
+        from azure.identity import ClientSecretCredential
+    except Exception as ex:
+        raise RuntimeError(f"Azure REST query dependencies unavailable: {ex}")
+
+    try:
+        cred = ClientSecretCredential(tenant_id=tenant_id, client_id=client_id, client_secret=client_secret)
+        token = cred.get_token("https://management.azure.com/.default").token
+    except Exception as ex:
+        raise RuntimeError(f"Azure authentication failed: {ex}")
+
+    scope_path = str(scope or "").strip()
+    if not scope_path.startswith("/"):
+        scope_path = "/" + scope_path
+    url = f"https://management.azure.com{scope_path}/providers/Microsoft.CostManagement/query?api-version=2023-03-01"
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    max_retries = max(int(os.getenv("ACTMON_AZURE_COST_MAX_RETRIES", "4")), 1)
+    base_delay = max(float(os.getenv("ACTMON_AZURE_COST_RETRY_BASE_SECONDS", "1.0")), 0.2)
+    last_error = None
+
+    for attempt in range(max_retries):
+        try:
+            resp = requests.post(url, headers=headers, json=body, timeout=90)
+        except Exception as ex:
+            last_error = f"Azure Cost API HTTP request failed: {ex}"
+            if attempt < max_retries - 1:
+                time.sleep(base_delay * (2 ** attempt))
+                continue
+            raise RuntimeError(last_error)
+
+        if resp.status_code < 400:
+            try:
+                return resp.json()
+            except Exception as ex:
+                raise RuntimeError(f"Azure Cost API returned non-JSON payload: {ex}")
+
+        text = (resp.text or "").strip()
+        if len(text) > 1200:
+            text = text[:1200] + "..."
+        hint = ""
+        msg = text.lower()
+        if "valid webdirect/airs offer type" in msg:
+            hint = (
+                " This subscription scope is unsupported for this offer. "
+                "Provide billing scope in Azure account notes, e.g. "
+                "azure_cost_scope=/providers/Microsoft.Billing/billingAccounts/<id>/billingProfiles/<id>"
+            )
+        elif "rbacaccessdenied" in msg or "does not have authorization to perform action" in msg:
+            hint = (
+                " Service principal is missing billing-scope RBAC permission. "
+                "Grant Billing Reader (or equivalent Cost Management access) on the billing scope."
+            )
+
+        is_retryable = resp.status_code in {429, 500, 502, 503, 504}
+        if is_retryable and attempt < max_retries - 1:
+            retry_after = resp.headers.get("Retry-After")
+            if retry_after and str(retry_after).isdigit():
+                sleep_sec = max(int(retry_after), 1)
+            else:
+                sleep_sec = base_delay * (2 ** attempt) + random.uniform(0, 0.5)
+            time.sleep(sleep_sec)
+            continue
+
+        last_error = f"Azure Cost API query failed at scope '{scope_path}': HTTP {resp.status_code}: {text}{hint}"
+        break
+
+    raise RuntimeError(last_error or "Azure Cost API query failed")
+
+
+def _fetch_azure_actual_cost_by_component(account, start_utc, end_utc):
+    tenant_id = (account.azure_tenant_id or "").strip()
+    subscription_id = (account.azure_subscription_id or "").strip()
+    client_id = (account.azure_client_id or "").strip()
+    client_secret = (account.azure_client_secret or "").strip()
+    scopes = _azure_cost_scopes_for_account(account)
+    if not tenant_id or not client_id or not client_secret:
+        raise RuntimeError("Missing Azure credentials for cost API.")
+    if not scopes:
+        raise RuntimeError("Missing Azure subscription or billing scope for cost API.")
+
+    time_from = start_utc.date().isoformat()
+    time_to = end_utc.date().isoformat()
+
+    attempts = [("ResourceId", None), ("ResourceGroupName", "rg")]
+    last_error = None
+    preferred_error = None
+
+    for scope in scopes:
+        for component_dimension, fallback_kind in attempts:
+            query = {
+                "type": "ActualCost",
+                "timeframe": "Custom",
+                "timePeriod": {"from": f"{time_from}T00:00:00Z", "to": f"{time_to}T23:59:59Z"},
+                "dataset": {
+                    "granularity": "None",
+                    "aggregation": {"totalCost": {"name": "Cost", "function": "Sum"}},
+                    "grouping": [
+                        {"type": "Dimension", "name": "ServiceName"},
+                        {"type": "Dimension", "name": "ResourceLocation"},
+                        {"type": "Dimension", "name": component_dimension},
+                    ],
+                },
+            }
+            try:
+                payload = _azure_cost_query_rest(
+                    tenant_id=tenant_id,
+                    client_id=client_id,
+                    client_secret=client_secret,
+                    scope=scope,
+                    body=query,
+                )
+            except Exception as ex:
+                last_error = ex
+                msg = str(ex).lower()
+                if ("rbacaccessdenied" in msg or "missing billing-scope rbac permission" in msg) and preferred_error is None:
+                    preferred_error = ex
+                continue
+
+            props = payload.get("properties") if isinstance(payload, dict) else None
+            if not isinstance(props, dict):
+                props = payload if isinstance(payload, dict) else {}
+            columns = [str((c or {}).get("name", "") or "") for c in (props.get("columns") or [])]
+            idx_service = columns.index("ServiceName") if "ServiceName" in columns else None
+            idx_region = columns.index("ResourceLocation") if "ResourceLocation" in columns else None
+            idx_component = columns.index(component_dimension) if component_dimension in columns else None
+            idx_cost = columns.index("Cost") if "Cost" in columns else None
+            rows = []
+            for row in (props.get("rows") or []):
+                service = str(row[idx_service]) if idx_service is not None and idx_service < len(row) else "Unknown Service"
+                region = str(row[idx_region]) if idx_region is not None and idx_region < len(row) else "Unknown Region"
+                component_raw = str(row[idx_component]) if idx_component is not None and idx_component < len(row) else ""
+                if not component_raw:
+                    component_raw = "(unattributed)"
+                amount = float(row[idx_cost]) if idx_cost is not None and idx_cost < len(row) else 0.0
+                rows.append(
+                    {
+                        "service": service,
+                        "region": region,
+                        "component_id": component_raw,
+                        "component_kind": fallback_kind or "resource_id",
+                        "amount": amount,
+                        "currency": "USD",
+                    }
+                )
+            rows.sort(key=lambda x: x["amount"], reverse=True)
+            return {
+                "rows": rows,
+                "currency": "USD",
+                "total": sum(x["amount"] for x in rows),
+                "start": start_utc,
+                "end": end_utc,
+                "component_dimension": component_dimension,
+            }
+
+    raise RuntimeError(f"Azure Cost API component query failed: {preferred_error or last_error}")
 
 
 @login_required(login_url='login')
@@ -1741,7 +2526,8 @@ def azure_cloud_cost_dashboard(request):
     account_id = (request.GET.get("account_id") or "").strip()
     selected_region = (request.GET.get("region") or "").strip()
     auto_sync = (request.GET.get("auto_sync") or "").strip() == "1"
-    actual_cost = (request.GET.get("actual_cost") or "").strip() == "1"
+    # Default to actual billed cost to avoid flat-rate estimate confusion.
+    actual_cost = (request.GET.get("actual_cost") or "1").strip() == "1"
     period_key = (request.GET.get("cost_period") or "last_30_days").strip()
     cost_window = _resolve_cost_window(period_key)
     period_factor = float(cost_window["days"]) / 30.0
@@ -1760,15 +2546,17 @@ def azure_cloud_cost_dashboard(request):
         table_cost = "all"
 
     sync_messages = []
-    auto_sync_result = _run_cloud_auto_discovery(
-        "Azure",
-        _azure_auto_discover,
-        force=auto_sync,
-        account_id=(int(account_id) if account_id.isdigit() else None),
-    )
-    if auto_sync and auto_sync_result["ran"] > 0:
-        sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} Azure account(s).")
-    sync_errors = list(auto_sync_result["errors"])
+    sync_errors = []
+    if auto_sync:
+        auto_sync_result = _run_cloud_auto_discovery(
+            "Azure",
+            _azure_auto_discover,
+            force=True,
+            account_id=(int(account_id) if account_id.isdigit() else None),
+        )
+        if auto_sync_result["ran"] > 0:
+            sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} Azure account(s).")
+        sync_errors = list(auto_sync_result["errors"])
 
     resources_qs = AzureResource.objects.select_related("cloud_account").all()
     if account_id.isdigit():
@@ -1849,17 +2637,40 @@ def azure_cloud_cost_dashboard(request):
 
     stopped_no_cost_rows = [r for r in rows if r["resource"].resource_type == "instance" and _is_stopped(r["resource"].lifecycle_state) and r["monthly_cost"] <= 0]
     stopped_billed_rows = [r for r in rows if r["resource"].resource_type == "instance" and _is_stopped(r["resource"].lifecycle_state) and r["monthly_cost"] > 0]
+    period_total = total_monthly * period_factor
+    period_instance = total_instance * period_factor
+    period_storage = total_storage * period_factor
+    period_database = total_database * period_factor
+    period_networking = total_networking * period_factor
+    period_object_storage = total_object_storage * period_factor
+    period_other = total_other * period_factor
+    annual_run_rate = total_monthly * 12.0
+
+    # Keep estimated values as fallback; only override when actual rows are available.
+    est_period_total = period_total
+    est_period_instance = period_instance
+    est_period_storage = period_storage
+    est_period_database = period_database
+    est_period_networking = period_networking
+    est_period_object_storage = period_object_storage
+    est_period_other = period_other
+    est_total_monthly = total_monthly
 
     actual_cost_rows = []
     actual_cost_total = None
     actual_cost_currency = "USD"
     actual_cost_errors = []
     actual_cost_window = ""
+    actual_component_rows = []
+    actual_component_errors = []
+    actual_component_dimension = ""
     if actual_cost:
         targets = CloudAccount.objects.filter(provider="Azure")
         if account_id.isdigit():
             targets = targets.filter(id=int(account_id))
         merged = defaultdict(float)
+        component_merged = defaultdict(float)
+        rate_limited_accounts = set()
         for acc in targets:
             try:
                 result = _fetch_azure_actual_cost_by_service(acc, cost_window["start_utc"], cost_window["end_utc"])
@@ -1870,13 +2681,81 @@ def azure_cloud_cost_dashboard(request):
                     merged[(row["service"], rgn)] += float(row["amount"] or 0)
                 actual_cost_currency = result.get("currency") or actual_cost_currency
             except Exception as ex:
-                actual_cost_errors.append(f"{acc.account_name}: {ex}")
+                err = str(ex)
+                actual_cost_errors.append(f"{acc.account_name}: {err}")
+                if "HTTP 429" in err or "Too many requests" in err:
+                    rate_limited_accounts.add(acc.id)
+                    continue
+            if acc.id in rate_limited_accounts:
+                continue
+            try:
+                comp_result = _fetch_azure_actual_cost_by_component(acc, cost_window["start_utc"], cost_window["end_utc"])
+                actual_component_dimension = comp_result.get("component_dimension") or actual_component_dimension
+                for row in comp_result["rows"]:
+                    rgn = str(row.get("region") or "Unknown Region")
+                    if selected_region and rgn.lower() != selected_region.lower():
+                        continue
+                    service_name = str(row.get("service") or "Unknown Service")
+                    component_id = str(row.get("component_id") or "(unattributed)")
+                    component_kind = str(row.get("component_kind") or "resource_id")
+                    component_merged[(service_name, rgn, component_id, component_kind)] += float(row.get("amount") or 0)
+            except Exception as ex:
+                actual_component_errors.append(f"{acc.account_name}: {ex}")
         actual_cost_rows = sorted(
             [{"service": k[0], "region": k[1], "amount": v, "currency": actual_cost_currency} for k, v in merged.items()],
             key=lambda x: x["amount"], reverse=True
         )
-        actual_cost_total = sum(x["amount"] for x in actual_cost_rows)
+        actual_component_rows = sorted(
+            [
+                {
+                    "service": k[0],
+                    "region": k[1],
+                    "component_id": k[2],
+                    "component_kind": k[3],
+                    "amount": v,
+                    "currency": actual_cost_currency,
+                }
+                for k, v in component_merged.items()
+            ],
+            key=lambda x: x["amount"],
+            reverse=True,
+        )
         actual_cost_window = f"{local_label(cost_window['start_utc'], '%Y-%m-%d')} to {local_label(cost_window['end_utc'], '%Y-%m-%d')}"
+
+        if actual_cost_rows:
+            actual_cost_total = sum(x["amount"] for x in actual_cost_rows)
+            actual_by_type = defaultdict(float)
+            for row in actual_cost_rows:
+                actual_by_type[_actual_cost_type_for_service("azure", row.get("service"))] += float(row.get("amount") or 0.0)
+            period_total = float(actual_cost_total or 0.0)
+            period_instance = float(actual_by_type.get("instance") or 0.0)
+            period_storage = float(actual_by_type.get("storage") or 0.0)
+            period_database = float(actual_by_type.get("database") or 0.0)
+            period_networking = float(actual_by_type.get("networking") or 0.0)
+            period_object_storage = float(actual_by_type.get("object_storage") or 0.0)
+            period_other = float(actual_by_type.get("other") or 0.0)
+            total_monthly = (period_total / max(float(cost_window["days"]), 1.0)) * 30.0
+        else:
+            period_total = est_period_total
+            period_instance = est_period_instance
+            period_storage = est_period_storage
+            period_database = est_period_database
+            period_networking = est_period_networking
+            period_object_storage = est_period_object_storage
+            period_other = est_period_other
+            total_monthly = est_total_monthly
+            if not actual_cost_errors:
+                actual_cost_errors.append(
+                    "No actual Azure cost rows returned for the selected scope and window; showing estimated totals."
+                )
+    else:
+        period_total = total_monthly * period_factor
+        period_instance = total_instance * period_factor
+        period_storage = total_storage * period_factor
+        period_database = total_database * period_factor
+        period_networking = total_networking * period_factor
+        period_object_storage = total_object_storage * period_factor
+        period_other = total_other * period_factor
 
     # AI-style forecasting and optimization heuristics for AWS scope
     base_period_cost = total_monthly * period_factor
@@ -2141,6 +3020,34 @@ def azure_cloud_cost_dashboard(request):
             "possible_reduction_pct": 8 if r.resource_type in {"instance", "database"} else 12,
         })
 
+    actual_top_resources = []
+    if actual_cost and actual_component_rows:
+        azure_index = {
+            (str(r.resource_id or "").strip().lower()): r
+            for r in resources_qs
+            if str(r.resource_id or "").strip()
+        }
+        for row in actual_component_rows:
+            component_kind = str(row.get("component_kind") or "")
+            component_id = str(row.get("component_id") or "").strip()
+            if component_kind != "resource_id" or not component_id:
+                continue
+            matched = azure_index.get(component_id.lower())
+            actual_top_resources.append(
+                {
+                    "service": row.get("service") or "Unknown Service",
+                    "region": row.get("region") or "Unknown Region",
+                    "resource_id": component_id,
+                    "resource_name": (matched.resource_name if matched else component_id),
+                    "resource_group": (matched.resource_group if matched else "-"),
+                    "resource_type": (matched.resource_type if matched else "other"),
+                    "lifecycle_state": (matched.lifecycle_state if matched else "UNKNOWN"),
+                    "shape_or_tier": (matched.shape_or_tier if matched else "-"),
+                    "amount": float(row.get("amount") or 0.0),
+                }
+            )
+        actual_top_resources.sort(key=lambda x: x["amount"], reverse=True)
+
     selected_account_id = int(account_id) if account_id.isdigit() else None
     selected_account = CloudAccount.objects.filter(id=selected_account_id, provider="Azure").first() if selected_account_id else None
     accounts = CloudAccount.objects.filter(provider="Azure").order_by("account_name")
@@ -2162,13 +3069,13 @@ def azure_cloud_cost_dashboard(request):
         "by_type": [{"name": k, "monthly_cost": v} for k, v in sorted(by_type.items())],
         "total_monthly": total_monthly,
         "annual_run_rate": total_monthly * 12.0,
-        "period_total": total_monthly * period_factor,
-        "period_instance": total_instance * period_factor,
-        "period_storage": total_storage * period_factor,
-        "period_database": total_database * period_factor,
-        "period_networking": total_networking * period_factor,
-        "period_object_storage": total_object_storage * period_factor,
-        "period_other": total_other * period_factor,
+        "period_total": period_total,
+        "period_instance": period_instance,
+        "period_storage": period_storage,
+        "period_database": period_database,
+        "period_networking": period_networking,
+        "period_object_storage": period_object_storage,
+        "period_other": period_other,
         "ai_base_period_cost": base_period_cost,
         "ai_daily_cost": daily_cost,
         "ai_normalized_monthly": normalized_monthly_cost,
@@ -2192,6 +3099,10 @@ def azure_cloud_cost_dashboard(request):
         "actual_cost_currency": actual_cost_currency,
         "actual_cost_window": actual_cost_window,
         "actual_cost_errors": actual_cost_errors,
+        "actual_component_rows": actual_component_rows[:200],
+        "actual_component_errors": actual_component_errors,
+        "actual_component_dimension": actual_component_dimension,
+        "actual_top_resources": actual_top_resources[:50],
         "no_discovery_data": len(rows) == 0,
     }
     return render(request, "azure_cloud_cost.html", context)
@@ -2636,6 +3547,48 @@ def _resolve_cost_window(period_key):
     }
 
 
+def _actual_cost_type_for_service(provider, service_name):
+    s = str(service_name or "").lower()
+    p = str(provider or "").lower()
+    if p == "aws":
+        if any(k in s for k in ["ec2", "compute", "lambda", "eks", "ecs", "fargate", "elasticache"]):
+            return "instance"
+        if any(k in s for k in ["rds", "aurora", "dynamodb", "redshift", "documentdb", "neptune"]):
+            return "database"
+        if any(k in s for k in ["ebs", "efs", "fsx", "snapshot", "backup"]):
+            return "storage"
+        if any(k in s for k in ["s3", "glacier", "object storage"]):
+            return "object_storage"
+        if any(k in s for k in ["vpc", "nat gateway", "elb", "load balancer", "route 53", "cloudfront", "data transfer"]):
+            return "networking"
+        return "other"
+    if p == "azure":
+        if any(k in s for k in ["virtual machines", "vm", "container", "kubernetes", "app service", "functions"]):
+            return "instance"
+        if any(k in s for k in ["sql database", "azure sql", "postgresql", "mysql", "mariadb", "cosmos db"]):
+            return "database"
+        if any(k in s for k in ["disk", "managed disks", "files", "backup"]):
+            return "storage"
+        if any(k in s for k in ["storage", "blob", "archive"]):
+            return "object_storage"
+        if any(k in s for k in ["bandwidth", "virtual network", "load balancer", "application gateway", "public ip", "vpn gateway", "expressroute"]):
+            return "networking"
+        return "other"
+    if p == "oracle":
+        if any(k in s for k in ["compute", "vm", "bare metal", "container engine", "functions"]):
+            return "instance"
+        if any(k in s for k in ["database", "autonomous", "mysql", "exadata"]):
+            return "database"
+        if any(k in s for k in ["block volume", "file storage", "backup"]):
+            return "storage"
+        if any(k in s for k in ["object storage", "archive storage"]):
+            return "object_storage"
+        if any(k in s for k in ["load balancer", "nat gateway", "public ip", "fastconnect", "vcn", "data transfer"]):
+            return "networking"
+        return "other"
+    return "other"
+
+
 @login_required(login_url='login')
 @role_required(["Admin", "Operator", "Viewer"])
 def oracle_cloud_cost_dashboard(request):
@@ -2643,6 +3596,7 @@ def oracle_cloud_cost_dashboard(request):
     compartment_id = (request.GET.get("compartment_id") or "").strip()
     selected_region = (request.GET.get("region") or "").strip()
     auto_sync = (request.GET.get("auto_sync") or "").strip() == "1"
+    # Earlier behavior: use estimated model by default; actual cost only when explicitly requested.
     actual_cost = (request.GET.get("actual_cost") or "").strip() == "1"
     period_key = (request.GET.get("cost_period") or "last_30_days").strip()
     table_type = (request.GET.get("table_type") or "all").strip().lower()
@@ -2653,15 +3607,17 @@ def oracle_cloud_cost_dashboard(request):
 
     account_id = (request.GET.get("account_id") or "").strip()
     sync_messages = []
-    auto_sync_result = _run_cloud_auto_discovery(
-        "Oracle",
-        _oracle_auto_discover,
-        force=auto_sync,
-        account_id=(int(account_id) if account_id.isdigit() else None),
-    )
-    if auto_sync and auto_sync_result["ran"] > 0:
-        sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} Oracle account(s).")
-    sync_errors = list(auto_sync_result["errors"])
+    sync_errors = []
+    if auto_sync:
+        auto_sync_result = _run_cloud_auto_discovery(
+            "Oracle",
+            _oracle_auto_discover,
+            force=True,
+            account_id=(int(account_id) if account_id.isdigit() else None),
+        )
+        if auto_sync_result["ran"] > 0:
+            sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} Oracle account(s).")
+        sync_errors = list(auto_sync_result["errors"])
 
     resources_qs = OracleResource.objects.select_related(
         "compartment", "compartment__tenancy", "compartment__tenancy__cloud_account"
@@ -2895,6 +3851,19 @@ def oracle_cloud_cost_dashboard(request):
                 f"(all usage regions, endpoint used: {endpoint_region_used})"
             )
 
+        actual_by_type = defaultdict(float)
+        for row in actual_cost_rows:
+            actual_by_type[_actual_cost_type_for_service("oracle", row.get("service"))] += float(row.get("amount") or 0.0)
+        period_total = float(actual_cost_total or 0.0)
+        period_instance = float(actual_by_type.get("instance") or 0.0)
+        period_storage = float(actual_by_type.get("storage") or 0.0)
+        period_database = float(actual_by_type.get("database") or 0.0)
+        period_networking = float(actual_by_type.get("networking") or 0.0)
+        period_object_storage = float(actual_by_type.get("object_storage") or 0.0)
+        period_other = float(actual_by_type.get("other") or 0.0)
+        total_monthly = (period_total / max(float(cost_days), 1.0)) * 30.0
+        annual_run_rate = total_monthly * 12.0
+
     # AI-style forecasting and optimization heuristics for Oracle scope
     category_rows = sorted(
         [{"name": k, "monthly_cost": v} for k, v in by_type.items()],
@@ -3087,6 +4056,7 @@ def oracle_cloud_cost_dashboard(request):
         "actual_cost_currency": actual_cost_currency,
         "actual_cost_window": actual_cost_window,
         "actual_cost_errors": actual_cost_errors,
+        "cost_basis_label": "Actual OCI Cost Management" if actual_cost else "Estimated Inventory Model",
     }
     return render(request, "oracle_cloud_cost.html", context)
 
@@ -3347,8 +4317,34 @@ def _estimate_aws_resource_cost_monthly(resource):
         rate = float(os.getenv("ACTMON_AWS_OBJECT_STORAGE_GB_MONTH", "0.023"))
         return max(float(resource.size_gb or 0), 0.0) * rate, f"object_storage_rate_{rate}/gb"
     if resource.resource_type == "database":
-        rate = float(os.getenv("ACTMON_AWS_DATABASE_DEFAULT_MONTH", "260"))
-        return rate, "database_default_rate"
+        # RDS estimate = instance class baseline + allocated storage (+ Multi-AZ factor).
+        cls = str(resource.shape_or_tier or "").lower()
+        engine = str((meta.get("engine") or "")).lower()
+        multi_az = bool(meta.get("multi_az"))
+        storage_gb = max(float(resource.size_gb or 0), 0.0)
+
+        class_rates = [
+            ("db.t3.micro", float(os.getenv("ACTMON_AWS_RDS_T3_MICRO_MONTH", "14"))),
+            ("db.t3.small", float(os.getenv("ACTMON_AWS_RDS_T3_SMALL_MONTH", "28"))),
+            ("db.t3.medium", float(os.getenv("ACTMON_AWS_RDS_T3_MEDIUM_MONTH", "56"))),
+            ("db.m5.large", float(os.getenv("ACTMON_AWS_RDS_M5_LARGE_MONTH", "140"))),
+            ("db.r5.large", float(os.getenv("ACTMON_AWS_RDS_R5_LARGE_MONTH", "175"))),
+            ("db.r6g.large", float(os.getenv("ACTMON_AWS_RDS_R6G_LARGE_MONTH", "165"))),
+        ]
+        class_monthly = float(os.getenv("ACTMON_AWS_DATABASE_DEFAULT_MONTH", "120"))
+        for key, val in class_rates:
+            if key in cls:
+                class_monthly = val
+                break
+        # Aurora tends to be priced differently; keep conservative default override.
+        if "aurora" in engine:
+            class_monthly = max(class_monthly, float(os.getenv("ACTMON_AWS_AURORA_DEFAULT_MONTH", "160")))
+
+        storage_rate = float(os.getenv("ACTMON_AWS_RDS_STORAGE_GB_MONTH", "0.115"))
+        storage_monthly = storage_gb * storage_rate
+        maz_factor = float(os.getenv("ACTMON_AWS_RDS_MULTI_AZ_FACTOR", "2.0")) if multi_az else 1.0
+        total = (class_monthly * maz_factor) + storage_monthly
+        return total, f"rds_estimate(class={class_monthly},storage={storage_rate}/gb,multi_az={multi_az})"
     if resource.resource_type == "networking":
         tier = str(resource.shape_or_tier or "").lower()
         name = str(resource.resource_name or "").lower()
@@ -3362,18 +4358,23 @@ def _estimate_aws_resource_cost_monthly(resource):
 
     # instance
     itype = str(resource.shape_or_tier or "").lower()
-    rates = [
-        ("t3.nano", float(os.getenv("ACTMON_AWS_EC2_T3_NANO_MONTH", "4"))),
-        ("t3.micro", float(os.getenv("ACTMON_AWS_EC2_T3_MICRO_MONTH", "8"))),
-        ("t3.small", float(os.getenv("ACTMON_AWS_EC2_T3_SMALL_MONTH", "16"))),
-        ("t3.medium", float(os.getenv("ACTMON_AWS_EC2_T3_MEDIUM_MONTH", "32"))),
-        ("m5.large", float(os.getenv("ACTMON_AWS_EC2_M5_LARGE_MONTH", "70"))),
-        ("c5.large", float(os.getenv("ACTMON_AWS_EC2_C5_LARGE_MONTH", "62"))),
-        ("r5.large", float(os.getenv("ACTMON_AWS_EC2_R5_LARGE_MONTH", "86"))),
-    ]
-    for key, val in rates:
+    hours_per_month = float(os.getenv("ACTMON_AWS_HOURS_PER_MONTH", "730"))
+    hourly_rates = {
+        "t3.nano": float(os.getenv("ACTMON_AWS_EC2_T3_NANO_HOURLY", "0.0052")),
+        "t3.micro": float(os.getenv("ACTMON_AWS_EC2_T3_MICRO_HOURLY", "0.0104")),
+        "t3.small": float(os.getenv("ACTMON_AWS_EC2_T3_SMALL_HOURLY", "0.0208")),
+        "t3.medium": float(os.getenv("ACTMON_AWS_EC2_T3_MEDIUM_HOURLY", "0.0416")),
+        "t3a.nano": float(os.getenv("ACTMON_AWS_EC2_T3A_NANO_HOURLY", "0.0047")),
+        "t3a.micro": float(os.getenv("ACTMON_AWS_EC2_T3A_MICRO_HOURLY", "0.0094")),
+        "t3a.small": float(os.getenv("ACTMON_AWS_EC2_T3A_SMALL_HOURLY", "0.0188")),
+        "t3a.medium": float(os.getenv("ACTMON_AWS_EC2_T3A_MEDIUM_HOURLY", "0.0376")),
+        "m5.large": float(os.getenv("ACTMON_AWS_EC2_M5_LARGE_HOURLY", "0.096")),
+        "c5.large": float(os.getenv("ACTMON_AWS_EC2_C5_LARGE_HOURLY", "0.085")),
+        "r5.large": float(os.getenv("ACTMON_AWS_EC2_R5_LARGE_HOURLY", "0.126")),
+    }
+    for key, hr in hourly_rates.items():
         if key in itype:
-            return val, f"instance_rate_{key}"
+            return hr * hours_per_month, f"instance_hourly_{key}@{hr}/h"
     return float(os.getenv("ACTMON_AWS_INSTANCE_DEFAULT_MONTH", "55")), "instance_default_rate"
 
 
@@ -3412,6 +4413,60 @@ def _fetch_aws_actual_cost_by_service(account, start_utc, end_utc):
         {"service": s, "region": r, "amount": amt, "currency": currency}
         for (s, r), amt in merged.items()
     ]
+    rows.sort(key=lambda x: x["amount"], reverse=True)
+    return {"rows": rows, "currency": currency, "total": sum(x["amount"] for x in rows), "start": start_utc, "end": end_utc}
+
+
+def _fetch_aws_actual_cost_by_resource(account, start_utc, end_utc, region_filter=None):
+    """
+    Returns actual billed costs grouped by SERVICE + RESOURCE_ID.
+    Note: Requires Cost Explorer resource-level data enabled in AWS billing settings.
+    """
+    session = _build_aws_session_from_account(account)
+    try:
+        ce = session.client("ce", region_name="us-east-1")
+    except Exception as ex:
+        raise RuntimeError(f"AWS Cost Explorer client failed: {ex}")
+
+    start_str = start_utc.date().isoformat()
+    end_str = end_utc.date().isoformat()
+    params = {
+        "TimePeriod": {"Start": start_str, "End": end_str},
+        "Granularity": "MONTHLY",
+        "Metrics": ["UnblendedCost"],
+        "GroupBy": [
+            {"Type": "DIMENSION", "Key": "SERVICE"},
+            {"Type": "DIMENSION", "Key": "RESOURCE_ID"},
+        ],
+    }
+    if region_filter:
+        params["Filter"] = {"Dimensions": {"Key": "REGION", "Values": [region_filter]}}
+
+    try:
+        resp = ce.get_cost_and_usage(**params)
+    except Exception as ex:
+        raise RuntimeError(
+            "AWS resource-level cost query failed. "
+            "Enable Cost Explorer resource-level data (RESOURCE_ID) in billing settings."
+        ) from ex
+
+    rows = []
+    currency = "USD"
+    for r in resp.get("ResultsByTime", []):
+        for g in r.get("Groups", []):
+            keys = g.get("Keys", [])
+            service = str(keys[0] if len(keys) > 0 else "Unknown Service")
+            resource_id = str(keys[1] if len(keys) > 1 else "").strip()
+            amount = float(((g.get("Metrics") or {}).get("UnblendedCost") or {}).get("Amount") or 0.0)
+            unit = ((g.get("Metrics") or {}).get("UnblendedCost") or {}).get("Unit")
+            if unit:
+                currency = unit
+            rows.append({
+                "service": service,
+                "resource_id": resource_id,
+                "amount": amount,
+                "currency": currency,
+            })
     rows.sort(key=lambda x: x["amount"], reverse=True)
     return {"rows": rows, "currency": currency, "total": sum(x["amount"] for x in rows), "start": start_utc, "end": end_utc}
 
@@ -3578,15 +4633,17 @@ def aws_cloud_cost_dashboard(request):
         table_cost = "all"
 
     sync_messages = []
-    auto_sync_result = _run_cloud_auto_discovery(
-        "AWS",
-        _aws_auto_discover,
-        force=auto_sync,
-        account_id=(int(account_id) if account_id.isdigit() else None),
-    )
-    if auto_sync and auto_sync_result["ran"] > 0:
-        sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} AWS account(s).")
-    sync_errors = list(auto_sync_result["errors"])
+    sync_errors = []
+    if auto_sync:
+        auto_sync_result = _run_cloud_auto_discovery(
+            "AWS",
+            _aws_auto_discover,
+            force=True,
+            account_id=(int(account_id) if account_id.isdigit() else None),
+        )
+        if auto_sync_result["ran"] > 0:
+            sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} AWS account(s).")
+        sync_errors = list(auto_sync_result["errors"])
 
     resources_qs = AwsResource.objects.select_related("cloud_account").all()
     if account_id.isdigit():
@@ -3661,17 +4718,28 @@ def aws_cloud_cost_dashboard(request):
 
     stopped_no_cost_rows = [r for r in rows if r["resource"].resource_type == "instance" and _is_stopped(r["resource"].lifecycle_state) and r["monthly_cost"] <= 0]
     stopped_billed_rows = [r for r in rows if r["resource"].resource_type == "instance" and _is_stopped(r["resource"].lifecycle_state) and r["monthly_cost"] > 0]
+    period_total = total_monthly * period_factor
+    period_instance = total_instance * period_factor
+    period_storage = total_storage * period_factor
+    period_database = total_database * period_factor
+    period_networking = total_networking * period_factor
+    period_object_storage = total_object_storage * period_factor
+    period_other = total_other * period_factor
+    annual_run_rate = total_monthly * 12.0
 
     actual_cost_rows = []
     actual_cost_total = None
     actual_cost_currency = "USD"
     actual_cost_errors = []
     actual_cost_window = ""
+    actual_component_rows = []
+    actual_component_errors = []
     if actual_cost:
         targets = CloudAccount.objects.filter(provider="AWS")
         if account_id.isdigit():
             targets = targets.filter(id=int(account_id))
         merged = defaultdict(float)
+        merged_component = defaultdict(float)
         for acc in targets:
             try:
                 result = _fetch_aws_actual_cost_by_service(acc, cost_window["start_utc"], cost_window["end_utc"])
@@ -3683,12 +4751,48 @@ def aws_cloud_cost_dashboard(request):
                 actual_cost_currency = result.get("currency") or actual_cost_currency
             except Exception as ex:
                 actual_cost_errors.append(f"{acc.account_name}: {ex}")
+            try:
+                cres = _fetch_aws_actual_cost_by_resource(
+                    acc,
+                    cost_window["start_utc"],
+                    cost_window["end_utc"],
+                    region_filter=(selected_region or None),
+                )
+                for row in cres["rows"]:
+                    rid = str(row.get("resource_id") or "").strip()
+                    if not rid:
+                        continue
+                    svc = str(row.get("service") or "Unknown Service")
+                    merged_component[(svc, rid)] += float(row.get("amount") or 0.0)
+            except Exception as ex:
+                actual_component_errors.append(f"{acc.account_name}: {ex}")
         actual_cost_rows = sorted(
             [{"service": k[0], "region": k[1], "amount": v, "currency": actual_cost_currency} for k, v in merged.items()],
             key=lambda x: x["amount"], reverse=True
         )
+        actual_component_rows = sorted(
+            [{"service": k[0], "resource_id": k[1], "amount": v, "currency": actual_cost_currency} for k, v in merged_component.items()],
+            key=lambda x: x["amount"], reverse=True
+        )
         actual_cost_total = sum(x["amount"] for x in actual_cost_rows)
         actual_cost_window = f"{local_label(cost_window['start_utc'], '%Y-%m-%d')} to {local_label(cost_window['end_utc'], '%Y-%m-%d')}"
+
+        # Map actual AWS service names into dashboard categories for more accurate period breakdown.
+        actual_by_type = defaultdict(float)
+        for row in actual_cost_rows:
+            actual_by_type[_actual_cost_type_for_service("aws", row.get("service"))] += float(row.get("amount") or 0.0)
+
+        # Override period totals using actual billing when requested.
+        period_total = float(actual_cost_total or 0.0)
+        period_instance = float(actual_by_type.get("instance") or 0.0)
+        period_storage = float(actual_by_type.get("storage") or 0.0)
+        period_database = float(actual_by_type.get("database") or 0.0)
+        period_networking = float(actual_by_type.get("networking") or 0.0)
+        period_object_storage = float(actual_by_type.get("object_storage") or 0.0)
+        period_other = float(actual_by_type.get("other") or 0.0)
+        # Derive monthly/annual run-rate from actual selected period.
+        total_monthly = (period_total / max(float(cost_window["days"]), 1.0)) * 30.0
+        annual_run_rate = total_monthly * 12.0
 
     # AI-style forecasting and optimization heuristics for AWS scope
     base_period_cost = total_monthly * period_factor
@@ -3815,14 +4919,14 @@ def aws_cloud_cost_dashboard(request):
         "by_service_rows": by_service_rows,
         "by_type": [{"name": k, "monthly_cost": v} for k, v in sorted(by_type.items())],
         "total_monthly": total_monthly,
-        "annual_run_rate": total_monthly * 12.0,
-        "period_total": total_monthly * period_factor,
-        "period_instance": total_instance * period_factor,
-        "period_storage": total_storage * period_factor,
-        "period_database": total_database * period_factor,
-        "period_networking": total_networking * period_factor,
-        "period_object_storage": total_object_storage * period_factor,
-        "period_other": total_other * period_factor,
+        "annual_run_rate": annual_run_rate,
+        "period_total": period_total,
+        "period_instance": period_instance,
+        "period_storage": period_storage,
+        "period_database": period_database,
+        "period_networking": period_networking,
+        "period_object_storage": period_object_storage,
+        "period_other": period_other,
         "ai_base_period_cost": base_period_cost,
         "ai_daily_cost": daily_cost,
         "ai_normalized_monthly": normalized_monthly_cost,
@@ -3846,6 +4950,8 @@ def aws_cloud_cost_dashboard(request):
         "actual_cost_currency": actual_cost_currency,
         "actual_cost_window": actual_cost_window,
         "actual_cost_errors": actual_cost_errors,
+        "actual_component_rows": actual_component_rows[:300],
+        "actual_component_errors": actual_component_errors,
         "no_discovery_data": len(rows) == 0,
     }
     return render(request, "aws_cloud_cost.html", context)

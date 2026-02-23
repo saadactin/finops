@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Infra Instance Detail</title>
+    <style>
+        body { margin: 0; font-family: Segoe UI, Arial, sans-serif; background: #f3f6fb; color: #122033; }
+        .wrap { max-width: 1400px; margin: 16px auto; padding: 0 14px; }
+        .head { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px; }
+        .title { font-size: 24px; margin: 0; color: #0d4772; }
+        .sub { color: #5f7187; font-size: 12px; }
+        .btn { text-decoration:none; background:#1f3250; color:#fff; border-radius:8px; padding:8px 12px; font-weight:700; }
+        .kpis { display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:10px; margin-bottom:10px; }
+        .kpi { background:#fff; border:1px solid #d9e3ef; border-radius:10px; padding:10px; }
+        .kpi .k { font-size:11px; color:#5f7187; text-transform:uppercase; }
+        .kpi .v { font-size:24px; color:#0d4772; font-weight:700; margin-top:4px; }
+        .status { font-weight:700; }
+        .ok { color:#0f9f5a; }
+        .bad { color:#d93f36; }
+        .grid { display:grid; grid-template-columns: repeat(3, minmax(280px, 1fr)); gap:10px; margin-bottom:10px; }
+        .card { background:#fff; border:1px solid #d9e3ef; border-radius:10px; }
+        .card h3 { margin:0; padding:10px; border-bottom:1px solid #e3ebf5; color:#0d4772; font-size:14px; }
+        .list { max-height: 420px; overflow:auto; padding: 8px 10px 10px; }
+        .item { border-bottom:1px solid #eef3f9; padding:7px 0; font-size:12px; }
+        .item:last-child { border-bottom:0; }
+        .tag { font-size:10px; border:1px solid #d8e2ef; border-radius:999px; padding:2px 7px; color:#5f7187; margin-left:6px; }
+        .reg { color:#0f9f5a; font-weight:700; margin-left:6px; }
+        .link { font-size:11px; font-weight:700; color:#0d4772; text-decoration:none; margin-left:8px; }
+        .link:hover { text-decoration:underline; }
+        table { width:100%; border-collapse:collapse; background:#fff; border:1px solid #d9e3ef; border-radius:10px; overflow:hidden; }
+        th, td { border-bottom:1px solid #e7eef7; padding:8px; text-align:left; font-size:12px; }
+        th { font-size:11px; color:#5f7187; text-transform:uppercase; background:#f8fbff; }
+        @media (max-width: 1050px) { .grid { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+    <div class="wrap">
+        <div class="head">
+            <div>
+                <h1 class="title">{{ agent.agent_name }}</h1>
+                <div class="sub">Infra instance drilldown: services, applications, databases, and registration status.</div>
+            </div>
+            <div style="display:flex; gap:8px;">
+                {% if infra_monitoring_enabled %}
+                <a class="btn" href="/monitor/infra/instance/{{ agent.agent_name|urlencode }}/?infra_action=remove">Remove From Monitoring</a>
+                {% else %}
+                <a class="btn" href="/monitor/infra/instance/{{ agent.agent_name|urlencode }}/?infra_action=restore">Restore Monitoring</a>
+                {% endif %}
+                <a class="btn" href="{% url 'dashboard' %}">Back To Dashboard</a>
+            </div>
+        </div>
+
+        <div class="kpis">
+            <div class="kpi"><div class="k">Status</div><div class="v"><span class="status {% if is_online %}ok{% else %}bad{% endif %}">{% if is_online %}Online{% else %}Offline{% endif %}</span></div></div>
+            <div class="kpi"><div class="k">Databases</div><div class="v">{{ databases|length }}</div></div>
+            <div class="kpi"><div class="k">Applications</div><div class="v">{{ applications|length }}</div></div>
+            <div class="kpi"><div class="k">Other Services</div><div class="v">{{ services|length }}</div></div>
+            <div class="kpi"><div class="k">Active Issues</div><div class="v">{{ active_issues|length }}</div></div>
+            <div class="kpi"><div class="k">Registered Targets</div><div class="v">{{ registered_targets|length }}</div></div>
+        </div>
+
+        <div class="grid">
+            <div class="card">
+                <h3>Database Name</h3>
+                <div class="list">
+                    {% for db in databases %}
+                    <div class="item">
+                        {{ db.name }} <span class="tag">{{ db.subtype }}</span> <span class="tag">{{ db.status }}</span>
+                        {% if db.is_registered %}
+                        <span class="reg">Registered</span>
+                        {% if db.monitor_agent_name %}
+                        <a class="link" href="/monitor/agent/{{ db.monitor_agent_name|urlencode }}/">Monitor</a>
+                        {% endif %}
+                        {% else %}
+                        <a class="link" href="/monitor/infra/register-target/?agent={{ agent.agent_name|urlencode }}&target_type=database&target_name={{ db.name|urlencode }}&target_subtype={{ db.subtype|urlencode }}">Register</a>
+                        {% endif %}
+                    </div>
+                    {% empty %}
+                    <div class="item">No database discovered.</div>
+                    {% endfor %}
+                </div>
+            </div>
+            <div class="card">
+                <h3>Application Name</h3>
+                <div class="list">
+                    {% for app in applications %}
+                    <div class="item">
+                        {{ app.name }} <span class="tag">{{ app.subtype }}</span> <span class="tag">{{ app.status }}</span>
+                        {% if app.is_registered %}
+                        <span class="reg">Registered</span>
+                        {% else %}
+                        <a class="link" href="/monitor/infra/register-target/?agent={{ agent.agent_name|urlencode }}&target_type=application&target_name={{ app.name|urlencode }}&target_subtype={{ app.subtype|urlencode }}">Register</a>
+                        {% endif %}
+                    </div>
+                    {% empty %}
+                    <div class="item">No application discovered.</div>
+                    {% endfor %}
+                </div>
+            </div>
+            <div class="card">
+                <h3>Other Services</h3>
+                <div class="list">
+                    {% for svc in services %}
+                    <div class="item">
+                        {{ svc.name }} <span class="tag">{{ svc.status }}</span>
+                        {% if svc.is_registered %}
+                        <span class="reg">Registered</span>
+                        {% else %}
+                        <a class="link" href="/monitor/infra/register-target/?agent={{ agent.agent_name|urlencode }}&target_type=service&target_name={{ svc.name|urlencode }}&target_subtype={{ svc.subtype|urlencode }}">Register</a>
+                        {% endif %}
+                    </div>
+                    {% empty %}
+                    <div class="item">No service discovered.</div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>Active Issues</th>
+                    <th>Severity</th>
+                    <th>Start Time</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for i in active_issues %}
+                <tr>
+                    <td>{{ i.description }}</td>
+                    <td>{{ i.severity }}</td>
+                    <td>{{ i.start_time|date:"Y-m-d H:i:s" }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="3">No active issues.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+
+        <table style="margin-top:10px;">
+            <thead>
+                <tr>
+                    <th>Registered Monitoring Targets</th>
+                    <th>Type</th>
+                    <th>Subtype</th>
+                    <th>Status</th>
+                    <th>Updated</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for t in registered_targets %}
+                <tr>
+                    <td>{{ t.target_name }}</td>
+                    <td>{{ t.target_type }}</td>
+                    <td>{{ t.target_subtype|default:"-" }}</td>
+                    <td>{{ t.status }}</td>
+                    <td>{{ t.updated_at|date:"Y-m-d H:i:s" }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="5">No registered monitoring targets for this instance.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</body>
+</html>

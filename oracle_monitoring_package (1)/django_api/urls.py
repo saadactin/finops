@@ -9,7 +9,8 @@ from .views import (
     export_agent_csv, export_agent_pdf, generate_rca_report,sqlserver_dashboard, sqlserver_agent_detail,
     azure_cloud_register, azure_cloud_inventory, azure_cloud_cost_dashboard,
     oracle_cloud_register, oracle_cloud_inventory, cloud_provider_placeholder, oracle_cloud_cost_dashboard,
-    aws_cloud_register, aws_cloud_inventory, aws_cloud_cost_dashboard
+    aws_cloud_register, aws_cloud_inventory, aws_cloud_cost_dashboard, infra_target_register, infra_instance_detail,
+    infra_instances_overview, infra_toggle_monitoring
 )
 
 urlpatterns = [
@@ -27,6 +28,10 @@ urlpatterns = [
     path('cloud/aws/', aws_cloud_inventory, name='aws_cloud_inventory'),
     path('cloud/aws/cost/', aws_cloud_cost_dashboard, name='aws_cloud_cost_dashboard'),
     path('cloud/<str:provider>/', cloud_provider_placeholder, name='cloud_provider_placeholder'),
+    path('infra/register-target/', infra_target_register, name='infra_target_register'),
+    path('infra/instances/', infra_instances_overview, name='infra_instances_overview'),
+    path('infra/instance/<str:agent_name>/toggle-monitoring/', infra_toggle_monitoring, name='infra_toggle_monitoring'),
+    path('infra/instance/<str:agent_name>/', infra_instance_detail, name='infra_instance_detail'),
     path('dashboard/status/<str:level>/', status_breakdown, name='status_breakdown'),
     path('agent/<str:agent_name>/', agent_detail, name='agent_detail'),
     path('agent/<str:agent_name>/drilldown/', agent_time_drilldown, name='agent_time_drilldown'),

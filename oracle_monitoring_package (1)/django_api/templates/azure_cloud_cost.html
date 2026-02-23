@@ -242,6 +242,25 @@
 
         <div class="card">
             <h3 style="margin-top:0;">Top Cost Drivers in {{ selected_region }}</h3>
+            {% if actual_cost and actual_top_resources %}
+            <table>
+                <thead><tr><th>Type</th><th>Service</th><th>Resource Group</th><th>Resource</th><th>State</th><th>Tier</th><th>Actual Cost ({{ actual_cost_currency }})</th><th>Resource ID</th></tr></thead>
+                <tbody>
+                    {% for row in actual_top_resources %}
+                    <tr>
+                        <td><span class="type {{ row.resource_type }}">{{ row.resource_type }}</span></td>
+                        <td>{{ row.service }}</td>
+                        <td>{{ row.resource_group }}</td>
+                        <td>{{ row.resource_name }}</td>
+                        <td>{{ row.lifecycle_state }}</td>
+                        <td>{{ row.shape_or_tier }}</td>
+                        <td>{{ row.amount|floatformat:2 }}</td>
+                        <td>{{ row.resource_id }}</td>
+                    </tr>
+                    {% empty %}<tr><td colspan="8">No resource-level actual cost rows available.</td></tr>{% endfor %}
+                </tbody>
+            </table>
+            {% else %}
             <table>
                 <thead><tr><th>Type</th><th>Service</th><th>Resource Group</th><th>Resource</th><th>State</th><th>Tier</th><th>Estimated Monthly USD</th><th>Rate Source</th></tr></thead>
                 <tbody>
@@ -250,6 +269,7 @@
                     {% empty %}<tr><td colspan="8">No resources available.</td></tr>{% endfor %}
                 </tbody>
             </table>
+            {% endif %}
         </div>
         {% endif %}
 
@@ -266,8 +286,32 @@
                 <tbody>{% for row in actual_cost_rows %}<tr><td>{{ row.service }}</td><td>{{ row.region }}</td><td>{{ row.amount|floatformat:2 }}</td></tr>{% empty %}<tr><td colspan="3">No actual cost rows returned.</td></tr>{% endfor %}</tbody>
             </table>
         </div>
+        <div class="card" style="border-left:4px solid #0ea5e9;">
+            <h3 style="margin-top:0;">Actual Azure Cost by Component{% if selected_region %} - {{ selected_region }}{% endif %}</h3>
+            <div style="font-size:12px; color:#64748b;">
+                Window: {{ actual_cost_window|default:"-" }}.
+                {% if actual_component_dimension %} Grouped by: <strong>{{ actual_component_dimension }}</strong>.{% endif %}
+            </div>
+            <table style="margin-top:10px;">
+                <thead><tr><th>Service</th><th>Region</th><th>Component</th><th>Kind</th><th>Amount ({{ actual_cost_currency }})</th></tr></thead>
+                <tbody>
+                    {% for row in actual_component_rows %}
+                    <tr>
+                        <td>{{ row.service }}</td>
+                        <td>{{ row.region }}</td>
+                        <td>{{ row.component_id }}</td>
+                        <td>{{ row.component_kind }}</td>
+                        <td>{{ row.amount|floatformat:2 }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="5">No component-level rows returned for selected filter.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
         {% endif %}
         {% if actual_cost_errors %}<div class="card" style="border-left:4px solid #dc2626;"><h3 style="margin-top:0;">Actual Azure Cost Errors</h3><ul>{% for e in actual_cost_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
+        {% if actual_component_errors %}<div class="card" style="border-left:4px solid #f59e0b;"><h3 style="margin-top:0;">Actual Azure Component Cost Errors</h3><ul>{% for e in actual_component_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
     </div>
 </body>
 </html>

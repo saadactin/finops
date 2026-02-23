@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Infra Instances</title>
+    <style>
+        body { margin: 0; font-family: Segoe UI, Arial, sans-serif; background: #f4f7fc; color: #122033; }
+        .wrap { max-width: 1300px; margin: 18px auto; padding: 0 14px; }
+        .head { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px; }
+        h1 { margin:0; color:#0d4772; font-size:24px; }
+        .btn { text-decoration:none; background:#233855; color:#fff; border-radius:8px; padding:8px 12px; font-weight:700; }
+        .panel { background:#fff; border:1px solid #d8e2ef; border-radius:10px; box-shadow:0 8px 20px rgba(18,32,51,.08); overflow:auto; }
+        .filters { margin-bottom:10px; display:flex; gap:8px; align-items:center; }
+        .filters select, .filters button { padding:8px 10px; border:1px solid #d8e2ef; border-radius:8px; }
+        table { width:100%; border-collapse:collapse; min-width:900px; }
+        th, td { padding:9px; border-bottom:1px solid #e8eef7; text-align:left; font-size:12px; }
+        th { font-size:11px; text-transform:uppercase; color:#5f7187; background:#f8fbff; }
+        .ok { color:#0f9f5a; font-weight:700; }
+        .bad { color:#d93f36; font-weight:700; }
+        .link { color:#0d4772; text-decoration:none; font-weight:700; }
+        .link:hover { text-decoration:underline; }
+        .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:8px; margin-bottom:10px; }
+        .kpi { background:#fff; border:1px solid #d8e2ef; border-radius:10px; padding:10px; }
+        .kpi .k { font-size:11px; color:#5f7187; text-transform:uppercase; }
+        .kpi .v { font-size:22px; color:#0d4772; font-weight:700; margin-top:4px; }
+    </style>
+</head>
+<body>
+    <div class="wrap">
+        <div class="head">
+            <h1>Infra Instances</h1>
+            <a class="btn" href="{% url 'dashboard' %}">Back To Dashboard</a>
+        </div>
+        <div class="kpis">
+            <div class="kpi"><div class="k">Total</div><div class="v">{{ instances|length }}</div></div>
+            <div class="kpi"><div class="k">Online</div><div class="v">{{ online_count }}</div></div>
+            <div class="kpi"><div class="k">Offline</div><div class="v">{{ offline_count }}</div></div>
+        </div>
+        <form class="filters" method="get">
+            <label>Status</label>
+            <select name="status">
+                <option value="" {% if not status_filter %}selected{% endif %}>All</option>
+                <option value="online" {% if status_filter == "online" %}selected{% endif %}>Online</option>
+                <option value="offline" {% if status_filter == "offline" %}selected{% endif %}>Offline</option>
+            </select>
+            <label>Removed</label>
+            <select name="show_removed">
+                <option value="0" {% if not show_removed %}selected{% endif %}>Hide Removed</option>
+                <option value="1" {% if show_removed %}selected{% endif %}>Show Removed</option>
+            </select>
+            <button type="submit">Apply</button>
+        </form>
+        <div class="panel">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Instance Name</th>
+                        <th>Status</th>
+                        <th>Monitoring</th>
+                        <th>Issues</th>
+                        <th>Targets</th>
+                        <th>Applications</th>
+                        <th>Databases</th>
+                        <th>Other Services</th>
+                        <th>Last Heartbeat</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for i in instances %}
+                    <tr>
+                        <td><a class="link" href="{% url 'infra_instance_detail' i.agent_name %}">{{ i.agent_name }}</a></td>
+                        <td>{% if i.is_online %}<span class="ok">Online</span>{% else %}<span class="bad">Offline</span>{% endif %}</td>
+                        <td>{% if i.infra_monitoring_enabled %}<span class="ok">Included</span>{% else %}<span class="bad">Removed</span>{% endif %}</td>
+                        <td>{{ i.issue_count }}</td>
+                        <td>{{ i.target_count }}</td>
+                        <td>{{ i.application_count }}</td>
+                        <td>{{ i.database_count }}</td>
+                        <td>{{ i.service_count }}</td>
+                        <td>{{ i.last_heartbeat|date:"Y-m-d H:i:s"|default:"-" }}</td>
+                        <td>
+                            {% if i.infra_monitoring_enabled %}
+                            <a class="link" href="/monitor/infra/instances/?infra_action=remove&infra_agent={{ i.agent_name|urlencode }}&status={{ status_filter }}&show_removed={% if show_removed %}1{% else %}0{% endif %}">Remove</a>
+                            {% else %}
+                            <a class="link" href="/monitor/infra/instances/?infra_action=restore&infra_agent={{ i.agent_name|urlencode }}&show_removed=1">Restore</a>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="10">No instances found.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</body>
+</html>

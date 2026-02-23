@@ -37,7 +37,7 @@
 </head>
 <body>
     <div class="header">
-        <div><strong>ActMon - Oracle Cloud Cost Analysis (Estimated, No OCI Console Changes)</strong></div>
+        <div><strong>ActMon - Oracle Cloud Cost Analysis (OCI Cost Management)</strong></div>
         <div>
             <a href="{% url 'oracle_cloud_inventory' %}" style="margin-right:8px;">Oracle Inventory</a>
             <a href="{% url 'oracle_cloud_register' %}" style="margin-right:8px;">Register Oracle</a>
@@ -153,13 +153,21 @@
 
         <div class="card">
             <div class="stats">
-                <div class="stat"><div class="k">Estimated Cost ({{ cost_period_label }})</div><div class="v">${{ period_total|floatformat:2 }}</div></div>
-                <div class="stat"><div class="k">Estimated Monthly Run Rate</div><div class="v">${{ total_monthly|floatformat:2 }}</div></div>
-                <div class="stat"><div class="k">Estimated Annual Run Rate</div><div class="v">${{ annual_run_rate|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">{% if actual_cost %}Actual Cost ({{ cost_period_label }}){% else %}Estimated Cost ({{ cost_period_label }}){% endif %}</div><div class="v">${{ period_total|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">{% if actual_cost %}Actual Monthly Run Rate{% else %}Estimated Monthly Run Rate{% endif %}</div><div class="v">${{ total_monthly|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">{% if actual_cost %}Actual Annual Run Rate{% else %}Estimated Annual Run Rate{% endif %}</div><div class="v">${{ annual_run_rate|floatformat:2 }}</div></div>
                 <div class="stat"><div class="k">Resources Counted</div><div class="v">{{ resource_count }}</div></div>
             </div>
+            <div style="margin-top:8px; font-size:12px; color:#64748b;">Cost Basis: <strong>{{ cost_basis_label }}</strong></div>
         </div>
 
+        {% if actual_cost %}
+        <div class="card" style="border-left:4px solid #0ea5e9;">
+            Showing OCI Cost Management values only. Inventory-based resource-level monthly estimate tables are hidden in this mode to avoid false numbers.
+        </div>
+        {% endif %}
+
+        {% if not actual_cost %}
         {% if not selected_tenancy_id and not selected_region %}
         <div class="card" style="border-left:4px solid #0ea5e9;">
             <h3 style="margin-top:0;">AI Analytics - Forecast & Optimization</h3>
@@ -438,6 +446,7 @@
                 </tbody>
             </table>
         </div>
+        {% endif %}
         {% endif %}
 
         {% if actual_cost %}

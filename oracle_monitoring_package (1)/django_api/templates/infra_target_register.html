@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Infra Target Registration</title>
+    <style>
+        body { margin: 0; font-family: Segoe UI, Arial, sans-serif; background: #f3f6fb; color: #122033; }
+        .wrap { max-width: 1100px; margin: 20px auto; padding: 0 14px; }
+        .card { background: #fff; border: 1px solid #d8e2ef; border-radius: 10px; padding: 14px; box-shadow: 0 8px 18px rgba(18, 32, 51, .08); margin-bottom: 12px; }
+        h1 { margin: 0 0 10px; font-size: 22px; color: #0d4772; }
+        .muted { color: #587089; font-size: 12px; }
+        .grid { display: grid; grid-template-columns: repeat(2, minmax(220px, 1fr)); gap: 10px; }
+        label { display: block; font-size: 12px; margin-bottom: 4px; color: #587089; font-weight: 700; }
+        input, select, textarea { width: 100%; box-sizing: border-box; padding: 9px; border: 1px solid #d8e2ef; border-radius: 8px; background: #f7faff; }
+        textarea { min-height: 74px; resize: vertical; }
+        .actions { margin-top: 10px; display: flex; gap: 8px; }
+        button, .link {
+            border: 0; border-radius: 8px; padding: 9px 12px; font-weight: 700; cursor: pointer;
+            background: linear-gradient(120deg, #0d4772, #11807f); color: #fff; text-decoration: none;
+        }
+        .link { display: inline-block; background: #24364f; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { border-bottom: 1px solid #e4ebf5; padding: 8px; text-align: left; font-size: 12px; }
+        th { font-size: 11px; text-transform: uppercase; color: #587089; }
+        .msg { padding: 9px 11px; border-radius: 8px; margin-bottom: 10px; font-size: 13px; }
+        .ok { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+        .err { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+    </style>
+</head>
+<body>
+    <div class="wrap">
+        <div class="card">
+            <h1>Infra Target Registration</h1>
+            <div class="muted">Register discovered database/application/service for active monitoring scope.</div>
+            {% if message %}<div class="msg ok">{{ message }}</div>{% endif %}
+            {% if error %}<div class="msg err">{{ error }}</div>{% endif %}
+            <form method="post">
+                {% csrf_token %}
+                <div class="grid">
+                    <div>
+                        <label>Agent</label>
+                        <select name="agent_name" required>
+                            <option value="">Select Agent</option>
+                            {% for a in agents %}
+                            <option value="{{ a.agent_name }}" {% if prefill.agent_name == a.agent_name %}selected{% endif %}>{{ a.agent_name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label>Target Type</label>
+                        <select name="target_type" required>
+                            <option value="database" {% if prefill.target_type == 'database' %}selected{% endif %}>Database</option>
+                            <option value="application" {% if prefill.target_type == 'application' %}selected{% endif %}>Application</option>
+                            <option value="service" {% if prefill.target_type == 'service' %}selected{% endif %}>Service</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label>Target Name</label>
+                        <input name="target_name" required value="{{ prefill.target_name|default:'' }}">
+                    </div>
+                    <div>
+                        <label>Target Subtype</label>
+                        <input name="target_subtype" value="{{ prefill.target_subtype|default:'' }}" placeholder="Oracle / Tomcat / Windows Service">
+                    </div>
+                    <div>
+                        <label>Status</label>
+                        <select name="status">
+                            <option value="Monitoring">Monitoring</option>
+                            <option value="Pending">Pending</option>
+                            <option value="Disabled">Disabled</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label>Source</label>
+                        <input name="source" value="manual_register">
+                    </div>
+                </div>
+                <div style="margin-top:10px;">
+                    <label>Notes</label>
+                    <textarea name="notes" placeholder="Optional registration context"></textarea>
+                </div>
+                <div class="actions">
+                    <button type="submit">Save Registration</button>
+                    <a class="link" href="{% url 'dashboard' %}">Back To Dashboard</a>
+                </div>
+            </form>
+        </div>
+
+        <div class="card">
+            <h1 style="font-size:18px;">Registered Targets</h1>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Agent</th>
+                        <th>Type</th>
+                        <th>Name</th>
+                        <th>Subtype</th>
+                        <th>Status</th>
+                        <th>Updated</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in registered_targets %}
+                    <tr>
+                        <td>{{ r.agent.agent_name }}</td>
+                        <td>{{ r.target_type }}</td>
+                        <td>{{ r.target_name }}</td>
+                        <td>{{ r.target_subtype|default:"-" }}</td>
+                        <td>{{ r.status }}</td>
+                        <td>{{ r.updated_at|date:"Y-m-d H:i:s" }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="6">No registered targets yet.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</body>
+</html>
