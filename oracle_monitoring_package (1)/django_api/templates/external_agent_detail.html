@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Agent Detail: {{ hostname }}</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@500&display=swap');
+
+        :root {
+            --bg: #f0f5fb;
+            --bg-soft: #f7fafd;
+            --card: #ffffff;
+            --text: #122033;
+            --muted: #5f7187;
+            --line: #d9e4f0;
+            --brand: #0e466f;
+            --brand-2: #117e7d;
+            --ok: #0f9f5a;
+            --bad: #d93f36;
+            --warn: #c98a09;
+            --shadow: 0 8px 18px rgba(16, 41, 69, 0.06);
+        }
+
+        body {
+            margin: 0;
+            font-family: 'Space Grotesk', sans-serif;
+            background: var(--bg);
+            color: var(--text);
+        }
+
+        body.dark {
+            --bg: #0b1220;
+            --bg-soft: #0f1a2b;
+            --card: #121d33;
+            --text: #dce8fb;
+            --muted: #98abc7;
+            --line: #243754;
+            --brand: #2a7baa;
+            --brand-2: #23b3a4;
+            --shadow: 0 12px 26px rgba(0, 0, 0, 0.3);
+        }
+
+        .header {
+            background: linear-gradient(120deg, var(--brand), var(--brand-2));
+            color: #fff;
+            padding: 16px 28px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            box-shadow: var(--shadow);
+            position: sticky;
+            top: 0;
+            z-index: 100;
+        }
+
+        .header h1 {
+            margin: 0;
+            font-size: 20px;
+        }
+
+        .header-links a {
+            color: #fff;
+            text-decoration: none;
+            font-weight: 700;
+            border: 1px solid rgba(255, 255, 255, .4);
+            padding: 7px 12px;
+            border-radius: 8px;
+            font-size: 13px;
+            margin-left: 8px;
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: 24px auto;
+            padding: 0 16px;
+        }
+
+        .agent-hero {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 24px;
+        }
+
+        .agent-title h2 {
+            margin: 0;
+            font-size: 28px;
+            color: var(--brand);
+        }
+
+        .agent-title .sub {
+            color: var(--muted);
+            font-size: 14px;
+        }
+
+        .btn {
+            background: var(--card);
+            border: 1px solid var(--line);
+            padding: 8px 16px;
+            border-radius: 8px;
+            font-size: 13px;
+            font-weight: 700;
+            cursor: pointer;
+            color: var(--text);
+            transition: all 0.2s;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .btn:hover {
+            border-color: var(--brand);
+            background: var(--bg-soft);
+        }
+
+        .btn-primary {
+            background: var(--brand);
+            color: #fff;
+            border-color: var(--brand);
+        }
+
+        .grid-3 {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+            gap: 20px;
+            margin-bottom: 24px;
+        }
+
+        .card {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            padding: 20px;
+            box-shadow: var(--shadow);
+        }
+
+        .card-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 16px;
+            border-bottom: 1px solid var(--line);
+            padding-bottom: 10px;
+        }
+
+        .card-head h3 {
+            margin: 0;
+            font-size: 16px;
+            color: var(--brand);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .info-row {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 10px;
+            font-size: 14px;
+        }
+
+        .info-row .k {
+            color: var(--muted);
+        }
+
+        .info-row .v {
+            font-weight: 700;
+            text-align: right;
+        }
+
+        .resource-bar {
+            margin-top: 16px;
+        }
+
+        .bar-label {
+            display: flex;
+            justify-content: space-between;
+            font-size: 12px;
+            margin-bottom: 4px;
+            font-weight: 700;
+        }
+
+        .bar-outer {
+            height: 8px;
+            background: #eee;
+            border-radius: 4px;
+            overflow: hidden;
+        }
+
+        .bar-inner {
+            height: 100%;
+            background: var(--brand);
+            border-radius: 4px;
+        }
+
+        .status-badge {
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 11px;
+            text-transform: uppercase;
+            font-weight: 700;
+        }
+
+        .status-pass {
+            background: #dcfce7;
+            color: #166534;
+        }
+
+        .status-fail {
+            background: #fee2e2;
+            color: #991b1b;
+        }
+
+        .software-table-wrap {
+            max-height: 400px;
+            overflow-y: auto;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        th,
+        td {
+            padding: 10px 14px;
+            text-align: left;
+            border-bottom: 1px solid var(--line);
+            font-size: 13px;
+        }
+
+        th {
+            background: var(--bg-soft);
+            color: var(--muted);
+            font-size: 11px;
+            text-transform: uppercase;
+            position: sticky;
+            top: 0;
+        }
+
+        .search-box {
+            width: 100%;
+            padding: 10px;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            margin-bottom: 12px;
+            font-family: inherit;
+            box-sizing: border-box;
+        }
+
+        .pill {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 11px;
+            background: var(--bg-soft);
+            margin: 2px;
+            border: 1px solid var(--line);
+        }
+
+        #raw-json-display {
+            background: var(--bg-soft);
+            padding: 15px;
+            border-radius: 8px;
+            font-size: 12px;
+            overflow-x: auto;
+            color: var(--text);
+            border: 1px solid var(--line);
+            margin-top: 10px;
+            font-family: 'JetBrains Mono', monospace;
+        }
+    </style>
+</head>
+
+<body class="light">
+    <div class="header">
+        <h1>ActMon SOC</h1>
+        <div class="header-links">
+            <a href="/monitor/dashboard/">Dashboard</a>
+            <a href="{% url 'external_agents' %}">Agents</a>
+            <a href="#" onclick="toggleTheme();return false;">Theme</a>
+            <a href="{% url 'logout' %}">Logout</a>
+        </div>
+    </div>
+    <div class="container">
+        <div class="agent-hero">
+            <div class="agent-title">
+                <h2>{{ hostname }}</h2>
+                <div class="sub">Agent detail & command center | ID: {{ agent.id|default:'NA' }}</div>
+            </div>
+            <div style="display: flex; gap: 10px;">
+                <button class="btn btn-primary">Update Agent</button>
+                <button class="btn" onclick="location.reload()">Refresh</button>
+                <a href="{% url 'external_agents' %}" class="btn">Back</a>
+            </div>
+        </div>
+        {% if error_message %}
+        <div class="card" style="border-left: 5px solid var(--bad); margin-bottom: 24px;">
+            <h3 style="color: var(--bad); margin: 0;">Error Fetching Detail</h3>
+            <p>{{ error_message }}</p>
+        </div>
+        {% endif %}
+        {% if agent %}
+        <div class="grid-3">
+            <div class="card">
+                <div class="card-head">
+                    <h3>System Overview</h3>
+                </div>
+                <div class="info-row"><span class="k">Hostname</span><span class="v">{{ agent.hostname|default:hostname }}</span></div>
+                <div class="info-row"><span class="k">IP Address</span><span class="v">{{ agent.ip|default:'NA' }}</span></div>
+                <div class="info-row"><span class="k">OS</span><span class="v">{{ agent.os|default:'NA' }}</span></div>
+                <div class="info-row"><span class="k">Agent Version</span><span class="v">{{ agent.agent_version|default:'NA' }}</span></div>
+                <div class="info-row"><span class="k">Last Seen</span><span class="v">{{ agent.last_seen|default:'NA' }}</span></div>
+                <div class="info-row">
+                    <span class="k">Status</span>
+                    <span class="v">
+                        {% if agent.status == 'online' %}<span style="color: var(--ok)">● Online</span>{% elif agent.status %}<span style="color: var(--muted)">● {{ agent.status }}</span>{% else %}<span style="color: var(--muted)">● NA</span>{% endif %}
+                    </span>
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-head">
+                    <h3>Resource Usage</h3>
+                </div>
+                <div class="resource-bar">
+                    <div class="bar-label"><span>CPU Load</span><span>{{ agent.cpu|default:0 }}%</span></div>
+                    <div class="bar-outer">
+                        <div class="bar-inner" style="width:{{ agent.cpu|default:0 }}%"></div>
+                    </div>
+                </div>
+                <div class="resource-bar">
+                    <div class="bar-label"><span>Memory Usage</span><span>{{ agent.memory|default:0 }}%</span></div>
+                    <div class="bar-outer">
+                        <div class="bar-inner" style="width:{{ agent.memory|default:0 }}%; background: var(--brand-2)">
+                        </div>
+                    </div>
+                </div>
+                <div class="resource-bar">
+                    <div class="bar-label"><span>Disk Usage</span><span>{% if agent.disk_usage_val != None %}{{ agent.disk_usage_val }}%{% else %}{{ agent.disk|default:'NA' }}{% endif %}</span></div>
+                    <div class="bar-outer">
+                        <div class="bar-inner"
+                            style="width:{% if agent.disk_usage_val != None %}{{ agent.disk_usage_val }}{% else %}0{% endif %}%; background: var(--warn)">
+                        </div>
+                    </div>
+                    {% if agent.disk and agent.disk.items %}
+                    <div style="font-size: 10px; margin-top: 4px; color: var(--muted);">{% for drive, val in agent.disk.items %}{{ drive }}: {{ val }}% {% endfor %}</div>
+                    {% endif %}
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-head">
+                    <h3>User Information</h3>
+                </div>
+                <div class="info-row"><span class="k">Username</span><span class="v">{{ agent.user_info.username|default:'NA' }}</span></div>
+                <div class="info-row"><span class="k">Current User</span><span class="v">{{ agent.user_info.current_user|default:'NA' }}</span></div>
+                <div class="info-row"><span class="k">Logged User</span><span class="v">{{ agent.user_info.logged_user|default:'NA' }}</span></div>
+                <div class="info-row"><span class="k">Free RAM</span><span class="v">{% if agent.free_ram_mb %}{{ agent.free_ram_mb }} MB{% else %}NA{% endif %}</span></div>
+            </div>
+        </div>
+        <div class="grid-3">
+            <div class="card" style="grid-column: span 2;">
+                <div class="card-head">
+                    <h3>Hardware Details</h3>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
+                    <div>
+                        <div class="info-row"><span class="k">Processor</span><span class="v">{{ agent.hardware.processor|default:agent.processor_info|default:'NA' }}</span></div>
+                        <div class="info-row"><span class="k">Manufacturer</span><span class="v">{{ agent.hardware.manufacturer|default:agent.manufacturer|default:'NA' }}</span></div>
+                        <div class="info-row"><span class="k">Model</span><span class="v">{{ agent.hardware.model|default:agent.model|default:'NA' }}</span></div>
+                    </div>
+                    <div>
+                        <div class="info-row"><span class="k">Serial Number</span><span class="v">{{ agent.hardware.serial|default:agent.serial_number|default:'NA' }}</span></div>
+                        <div class="info-row"><span class="k">Device Type</span><span class="v">{{ agent.hardware.type|default:agent.device_type|default:'NA' }}</span></div>
+                        <div class="info-row"><span class="k">Total RAM</span><span class="v">{{ agent.hardware.ram|default:agent.total_ram|default:agent.total_ram_gb|default:'NA' }}{% if agent.hardware.ram or agent.total_ram or agent.total_ram_gb %} GB{% endif %}</span></div>
+                    </div>
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-head">
+                    <h3>Security Controls</h3>
+                </div>
+                {% if agent.formatted_checks %}
+                {% for check in agent.formatted_checks %}
+                <div class="info-row">
+                    <span class="k">{{ check.name }}</span>
+                    <span class="status-badge {% if check.status == 'PASS' %}status-pass{% else %}status-fail{% endif %}">{{ check.status }}</span>
+                </div>
+                {% endfor %}
+                {% elif agent.hardening_checks %}
+                {% for ctrl, status in agent.hardening_checks.items %}
+                <div class="info-row">
+                    <span class="k">{{ ctrl|title }}</span>
+                    <span class="status-badge {% if status == 'PASS' %}status-pass{% else %}status-fail{% endif %}">{{ status }}</span>
+                </div>
+                {% endfor %}
+                {% else %}
+                <div class="info-row"><span class="k" style="color: var(--muted);">No security check data from API</span><span class="v">NA</span></div>
+                {% endif %}
+            </div>
+        </div>
+        <div class="grid-3">
+            <div class="card" style="grid-column: span 1;">
+                <div class="card-head">
+                    <h3>Network Adapters</h3>
+                </div>
+                {% for net in agent.network %}
+                <div style="margin-bottom: 12px; border-bottom: 1px dashed var(--line); padding-bottom: 6px;">
+                    <div style="font-weight: 700; font-size: 13px;">{{ net.name|default:'NA' }}</div>
+                    <div style="font-size: 12px; color: var(--muted); font-family: 'JetBrains Mono'">{{ net.mac|default:'NA' }}</div>
+                </div>
+                {% empty %}<div class="subtle">No adapters from API.</div>{% endfor %}
+            </div>
+            <div class="card" style="grid-column: span 2;">
+                <div class="card-head">
+                    <h3>Open Ports ({{ agent.ports|default:0 }})</h3>
+                </div>
+                <div style="display: flex; flex-wrap: wrap; gap: 4px;">
+                    {% for port in agent.open_ports %}<span class="pill">{{ port }}</span>{% empty %}<span class="subtle">No open ports from API.</span>{% endfor %}
+                </div>
+            </div>
+        </div>
+        <div class="card" style="margin-bottom: 24px;">
+            <div class="card-head">
+                <h3>Software Inventory</h3>
+                <input type="text" id="softwareSearch" class="search-box" placeholder="Search software..."
+                    style="width: 250px; margin-bottom: 0;">
+            </div>
+            <div class="software-table-wrap">
+                <table id="softwareTable">
+                    <thead>
+                        <tr>
+                            <th>Software Name</th>
+                            <th>Version</th>
+                            <th>Install Date</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for sw in agent.software %}
+                        <tr>
+                            <td>{{ sw.name|default:'NA' }}</td>
+                            <td>{{ sw.version|default:'NA' }}</td>
+                            <td>{{ sw.install_date|default:'NA' }}</td>
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="3" style="text-align: center; color: var(--muted)">No software data from API.</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <div class="card">
+            <details>
+                <summary style="cursor: pointer; font-weight: 700; color: var(--brand)">Raw API Response</summary>
+                {{ agent|json_script:"agent-data" }}
+                <pre id="raw-json-display"></pre>
+            </details>
+        </div>
+        {% endif %}
+    </div>
+    <script>
+        function applyTheme() {
+            const mode = localStorage.getItem('theme_mode') || 'light';
+            document.body.classList.toggle('dark', mode === 'dark');
+            document.body.className = mode;
+        }
+        function toggleTheme() {
+            const mode = localStorage.getItem('theme_mode') || 'light';
+            localStorage.setItem('theme_mode', mode === 'dark' ? 'light' : 'dark');
+            applyTheme();
+        }
+        applyTheme();
+        document.getElementById('softwareSearch')?.addEventListener('keyup', function () {
+            const val = this.value.toLowerCase();
+            const rows = document.querySelectorAll('#softwareTable tbody tr');
+            rows.forEach(row => {
+                const text = row.textContent.toLowerCase();
+                row.style.display = text.includes(val) ? '' : 'none';
+            });
+        });
+        try {
+            const scriptTag = document.getElementById('agent-data');
+            if (scriptTag) {
+                const rawData = JSON.parse(scriptTag.textContent);
+                document.getElementById('raw-json-display').textContent = JSON.stringify(rawData, null, 4);
+            }
+        } catch (e) { console.error("JSON Prettify Error:", e); }
+    </script>
+</body>
+
+</html>

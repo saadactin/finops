@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - External Agents</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@500&display=swap');
+
+        :root {
+            --bg: #f0f5fb;
+            --bg-soft: #f7fafd;
+            --card: #ffffff;
+            --text: #122033;
+            --muted: #5f7187;
+            --line: #d9e4f0;
+            --brand: #0e466f;
+            --brand-2: #117e7d;
+            --ok: #0f9f5a;
+            --bad: #d93f36;
+            --warn: #c98a09;
+            --shadow: 0 8px 20px rgba(16, 41, 69, 0.08);
+        }
+
+        body {
+            margin: 0;
+            font-family: 'Space Grotesk', sans-serif;
+            background:
+                radial-gradient(circle at 8% 8%, #d9eaf9 0, transparent 35%),
+                radial-gradient(circle at 88% 20%, #d4f2ef 0, transparent 32%),
+                var(--bg);
+            color: var(--text);
+        }
+
+        body.dark {
+            --bg: #0b1220;
+            --bg-soft: #0f1a2b;
+            --card: #121d33;
+            --text: #dce8fb;
+            --muted: #98abc7;
+            --line: #243754;
+            --brand: #2a7baa;
+            --brand-2: #23b3a4;
+            --shadow: 0 12px 26px rgba(0, 0, 0, 0.35);
+        }
+
+        .header {
+            background: linear-gradient(120deg, var(--brand), var(--brand-2));
+            color: #fff;
+            padding: 18px 28px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+            box-shadow: var(--shadow);
+        }
+
+        .header-links {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            justify-content: flex-end;
+        }
+
+        .header h1 {
+            margin: 0;
+            font-size: 24px;
+            letter-spacing: 0.2px;
+        }
+
+        .header .meta {
+            font-size: 12px;
+            color: rgba(238, 250, 255, 0.9);
+        }
+
+        .header a {
+            color: #fff;
+            text-decoration: none;
+            font-weight: 700;
+            border: 1px solid rgba(255, 255, 255, .45);
+            padding: 8px 11px;
+            border-radius: 8px;
+            transition: all .2s ease;
+        }
+
+        .header a:hover {
+            background: rgba(255, 255, 255, .16);
+            transform: translateY(-1px);
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: 30px auto;
+            padding: 0 16px 24px;
+        }
+
+        .panel {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            box-shadow: var(--shadow);
+            overflow: hidden;
+            animation: fadeIn 0.4s ease-out;
+        }
+
+        @keyframes fadeIn {
+            from {
+                opacity: 0;
+                transform: translateY(10px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .panel-head {
+            padding: 20px 24px;
+            border-bottom: 1px solid var(--line);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .panel-head h2 {
+            margin: 0;
+            font-size: 18px;
+            color: var(--brand);
+        }
+
+        .alert {
+            padding: 12px 20px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+            font-size: 14px;
+        }
+
+        .alert-error {
+            background: #fee2e2;
+            color: #991b1b;
+            border: 1px solid #fecaca;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        th,
+        td {
+            padding: 14px 20px;
+            text-align: left;
+            border-bottom: 1px solid var(--line);
+            font-size: 13px;
+        }
+
+        th {
+            background: var(--bg-soft);
+            color: var(--muted);
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            font-weight: 700;
+        }
+
+        tr:hover {
+            background: var(--bg-soft);
+        }
+
+        .agent-name {
+            font-weight: 700;
+            color: var(--brand);
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        .action-btn {
+            background: var(--bg-soft);
+            border: 1px solid var(--line);
+            color: var(--brand);
+            padding: 6px 12px;
+            border-radius: 6px;
+            text-decoration: none;
+            font-size: 12px;
+            font-weight: 700;
+            transition: all 0.2s;
+            cursor: pointer;
+        }
+
+        .action-btn:hover {
+            background: var(--brand);
+            color: #fff;
+            border-color: var(--brand);
+        }
+    </style>
+</head>
+
+<body>
+    <div class="header">
+        <div>
+            <h1>ActMon - External Agents</h1>
+            <div class="meta">Connected to Asset API | Logged in as {{ user_display_name }}</div>
+        </div>
+        <div class="header-links">
+            <a href="/monitor/dashboard/">Dashboard</a>
+            <a href="/monitor/ml/dashboard/">🔮 ML Predictions</a>
+            <a href="{% url 'external_agents' %}" style="background: rgba(255,255,255,0.15)">Agents</a>
+            {% if can_manage_users %}
+            <a href="{% url 'user_management' %}">User Management</a>
+            {% endif %}
+            <a href="#" onclick="toggleTheme();return false;">Theme</a>
+            <a href="{% url 'logout' %}">Logout</a>
+        </div>
+    </div>
+
+    <div class="container">
+        {% if error_message %}
+        <div class="alert alert-error">
+            <strong>Error:</strong> {{ error_message }}
+        </div>
+        {% endif %}
+
+        <div class="panel">
+            <div class="panel-head">
+                <h2>Registered External Agents</h2>
+                <div class="meta" style="color: var(--muted); font-size: 12px;">Total: {{ agents|length }}</div>
+            </div>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Hostname</th>
+                        <th>OS / Platform</th>
+                        <th>IP Address</th>
+                        <th>CPU %</th>
+                        <th>Memory %</th>
+                        <th>Disk %</th>
+                        <th>Status</th>
+                        <th>Ports</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for agent in agents %}
+                    <tr>
+                        <td>
+                            <a href="{% url 'external_agent_detail' agent.hostname|default:agent %}" class="agent-name">
+                                {{ agent.hostname|default:agent }}
+                            </a>
+                        </td>
+                        <td>{{ agent.os|default:"-" }}</td>
+                        <td>{{ agent.ip|default:"-" }}</td>
+                        <td>
+                            <div style="font-weight:700;">{{ agent.cpu|default:"0" }}%</div>
+                            <div style="height:4px;width:100%;background:#eee;border-radius:2px;margin-top:4px;">
+                                <div
+                                    style="--p: {{ agent.cpu|default:0 }}%; height:4px; width:var(--p); background:var(--brand); border-radius:2px;">
+                                </div>
+                            </div>
+                        </td>
+                        <td>
+                            <div style="font-weight:700;">{{ agent.memory|default:"0" }}%</div>
+                            <div style="height:4px;width:100%;background:#eee;border-radius:2px;margin-top:4px;">
+                                <div
+                                    style="--p: {{ agent.memory|default:0 }}%; height:4px; width:var(--p); background:var(--brand-2); border-radius:2px;">
+                                </div>
+                            </div>
+                        </td>
+                        <td>
+                            {% if agent.disk.items %}
+                            <div style="font-weight:700;">{{ agent.disk.C|default:agent.disk.items.0.1|default:"0" }}%
+                            </div>
+                            <div style="height:4px;width:100%;background:#eee;border-radius:2px;margin-top:4px;">
+                                <div
+                                    style="--p: {{ agent.disk.C|default:agent.disk.items.0.1|default:0 }}%; height:4px; width:var(--p); background:var(--warn); border-radius:2px;">
+                                </div>
+                            </div>
+                            {% else %}
+                            <div style="font-weight:700;">{{ agent.disk|default:"0" }}%</div>
+                            <div style="height:4px;width:100%;background:#eee;border-radius:2px;margin-top:4px;">
+                                <div
+                                    style="--p: {{ agent.disk|default:0 }}%; height:4px; width:var(--p); background:var(--warn); border-radius:2px;">
+                                </div>
+                            </div>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if agent.status == 'online' %}
+                            <span style="color: var(--ok); font-weight: 700">● {{ agent.status|upper }}</span>
+                            {% else %}
+                            <span style="color: var(--bad); font-weight: 700">● OFFLINE</span>
+                            {% endif %}
+                        </td>
+                        <td>{{ agent.ports|default:"0" }}</td>
+                        <td>
+                            <div style="display: flex; gap: 8px;">
+                                <a href="{% url 'external_agent_detail' agent.hostname|default:agent %}"
+                                    class="action-btn">View Details</a>
+                            </div>
+                        </td>
+                    </tr>
+                    {% empty %}
+                    <tr>
+                        <td colspan="9" style="text-align: center; padding: 40px; color: var(--muted);">
+                            No external agents found.
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        function applyTheme() {
+            const mode = localStorage.getItem('theme_mode') || 'light';
+            document.body.classList.toggle('dark', mode === 'dark');
+        }
+        function toggleTheme() {
+            const mode = localStorage.getItem('theme_mode') || 'light';
+            localStorage.setItem('theme_mode', mode === 'dark' ? 'light' : 'dark');
+            applyTheme();
+        }
+        applyTheme();
+    </script>
+</body>
+
+</html>

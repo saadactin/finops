@@ -1,234 +1,345 @@
 {
   "summary": {
-    "timestamp": "2026-02-24T12:49:28.044735",
-    "total_snapshots": 27,
-    "anomalies_detected": 3,
-    "future_alerts": 0,
-    "avg_predicted_cpu_pct": 3.397417250083002,
-    "max_predicted_cpu_pct": 37.5926987579113,
+    "timestamp": "2026-02-24T16:28:15.224774",
+    "total_snapshots": 8,
+    "anomalies_detected": 1,
+    "future_alerts": 18,
+    "avg_predicted_cpu_pct": 209.49290433302048,
+    "max_predicted_cpu_pct": 1267.8027993641613,
     "top_sql_id": "dsphq1qsnymv8",
-    "top_sql_cpu_pct": 299.5983476737786,
-    "risk_level": "MEDIUM"
+    "top_sql_cpu_pct": 96.40042808867102,
+    "risk_level": "HIGH",
+    "cost_estimate": {
+      "current_hourly_cost": 306.1248,
+      "daily_cost": 7347.0,
+      "monthly_cost": 220409.89,
+      "predicted_spike_cost": 215.1634,
+      "cost_trend": "STABLE"
+    }
   },
   "historical": {
     "timestamps": [
+      "2026-02-17 11:00",
+      "2026-02-17 12:00",
+      "2026-02-17 16:00",
       "2026-02-17 17:00",
-      "2026-02-17 18:00",
-      "2026-02-18 16:00",
-      "2026-02-19 03:00",
-      "2026-02-19 04:00",
-      "2026-02-19 05:00",
-      "2026-02-19 06:00",
-      "2026-02-19 07:00",
-      "2026-02-19 08:00",
-      "2026-02-19 09:00",
-      "2026-02-19 10:00",
-      "2026-02-19 11:00",
-      "2026-02-19 12:00",
-      "2026-02-19 13:00",
-      "2026-02-19 14:00",
-      "2026-02-20 04:00",
-      "2026-02-20 05:00",
       "2026-02-20 06:00",
       "2026-02-20 07:00",
-      "2026-02-20 08:00",
       "2026-02-20 09:00",
-      "2026-02-20 10:00",
-      "2026-02-23 08:00",
-      "2026-02-23 09:00",
-      "2026-02-23 10:00",
-      "2026-02-23 11:00",
-      "2026-02-23 12:00"
+      "2026-02-20 10:00"
     ],
     "cpu_values": [
-      3.8647902431167434,
-      4.366759188131324,
-      4.359623799663911,
-      9.922131870261728,
-      43.73867921922838,
-      183.61796033614505,
-      42.63550867758026,
-      101.725654340196,
-      77.9065809840779,
-      89.59939663341308,
-      36.715407002988684,
-      26.09756325361341,
-      3.3464408652668998,
-      3.0955035127103008,
-      1.061355151316514,
-      38.27206919913419,
-      50.60469493126318,
-      95.97347320620932,
-      11.843162843485834,
-      0.000172073164947413,
-      0.0002507142776043887,
-      0.00014527309191374706,
-      0.00010975520975040129,
-      0.00042253072082886427,
-      0.00022055719512949763,
-      0.00043365742237407864,
-      3.4354129358144026e-05
+      65.9184671263943,
+      75.01905139218204,
+      44.524848268672926,
+      24.03408354807911,
+      113.45128001959431,
+      72.16191968298857,
+      0.000594314281745488,
+      0.00016179333311720315
     ],
     "io_values": [
-      14880227376.0,
-      17009460155.0,
-      16874625914.0,
-      37901812032.0,
-      168038411951.0,
-      702167237186.0,
-      164468989252.0,
-      391528802906.0,
-      301378547927.0,
-      353731235104.0,
-      140087314957.0,
-      99632035070.0,
-      12856979083.0,
-      11863430792.0,
-      4177579875.0,
-      148295362562.0,
-      193066506647.0,
-      393697121989.0,
-      45319132709.0,
-      750776.0,
-      1206880.0,
-      584727.0,
-      491597.0,
-      1942742.0,
-      945208.0,
-      2249327.0,
-      133811.0
+      36691569766.0,
+      41764880980.0,
+      24741734293.0,
+      13408961391.0,
+      66696251469.0,
+      39839127644.0,
+      385286.0,
+      89521.0
     ],
     "anomaly_indices": [
-      36,
-      38,
-      39
+      67
     ]
   },
   "predictions": {
     "cpu_forecast": [
-      1.0658743387014133,
+      30.30033437692408,
+      34.177035037342506,
       0.0,
       0.0,
       0.0,
-      0.4960863847673482,
-      0.0,
-      0.0,
-      0.0,
-      0.0,
-      0.0,
-      0.0,
-      9.771136453156664,
-      37.5926987579113,
-      32.53929328830999,
-      0.07292477914531487,
+      19.528511393471593,
+      10.43526841622532,
       0.0,
       0.0,
       0.0,
       0.0,
       0.0,
-      0.0,
-      0.0,
-      0.0,
-      0.0
+      6.917359664562173,
+      823.0642317632895,
+      1267.8027993641613,
+      1223.3627779900157,
+      854.3954827477361,
+      441.53688297214774,
+      175.23249173476327,
+      72.3521774366311,
+      45.61975381981506,
+      23.104126387449682,
+      0.00036998575799566946,
+      0.00010090219843272102
     ],
     "io_forecast": [
-      3726951079.156225,
+      9858045384.485209,
+      10907681666.62618,
       0.0,
       0.0,
       0.0,
-      1294446178.4813745,
-      0.0,
-      0.0,
-      0.0,
-      0.0,
-      0.0,
-      0.0,
-      55953943633.81188,
-      148331005928.5058,
-      122881580654.33841,
-      1016883228.4039949,
+      5679325094.524311,
+      2966206001.948609,
       0.0,
       0.0,
       0.0,
       0.0,
       0.0,
       0.0,
-      0.0,
-      0.0,
-      0.0
+      135872951667.16643,
+      201853707970.6685,
+      186829434789.10965,
+      127370539133.5655,
+      68062932998.233696,
+      31710643856.916084,
+      15801209387.272903,
+      8440065058.61296,
+      3062728459.2941566,
+      60267.27335146054,
+      11360.672329551939
     ]
   },
   "top_offenders": [
     {
       "sql_id": "dsphq1qsnymv8",
       "sql_text": "BEGIN WF_EVENT_OJMSTEXT_QH.DEQUEUE(:1, :2, :3); END;",
-      "elapsed_cpu": 1144842655717.0,
-      "elapsed_io": 1157996529768.0,
-      "cpu_pct": 299.5983476737786
+      "elapsed_cpu": 53083194306.0,
+      "elapsed_io": 54804629716.0,
+      "cpu_pct": 96.40042808867102
     },
     {
       "sql_id": "4tqwxvm1cbr8v",
       "sql_text": "select  /*+ FIRST_ROWS(1) */  tab.rowid, tab.msgid, tab.corrid, tab.priority, tab.delay,   tab.expiration , tab.exception_qschema,   tab.exception_queue, tab.chain_no, tab.local_order_no, tab.enq_time,   tab.time_manager_info, tab.state, tab.enq_tid, tab.step_no,   tab.sender_name, tab.sender_address, tab.sender_protocol,   tab.dequeue_msgid, tab.user_prop, tab.user_data   from \"APPLSYS\".\"WF_NOTIFICATION_OUT\" tab, \"APPLSYS\".\"AQ$_WF_NOTIFICATION_OUT_I\" iot  where (iot.subscriber# = :1 and iot.name = :2 and iot.queue# = :3)         and iot.msg_priority = tab.priority and iot.msg_enq_time = tab.enq_time and iot.msg_step_no = tab.step_no and iot.msg_chain_no = tab.chain_no and iot.msg_local_order_no = tab.local_order_no  and tab.corrid like :4 and tab.msgid = iot.msgid",
-      "elapsed_cpu": 1027539709518.0,
-      "elapsed_io": 1037570074121.0,
-      "cpu_pct": 268.90088135996757
+      "elapsed_cpu": 50374883729.0,
+      "elapsed_io": 51842548825.0,
+      "cpu_pct": 91.48206734506435
+    },
+    {
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "elapsed_cpu": 29424382515.0,
+      "elapsed_io": 30140579450.0,
+      "cpu_pct": 53.43542542559828
+    },
+    {
+      "sql_id": "6a2dsfrn8sz65",
+      "sql_text": "SELECT /*+ ORDERED INDEX (WIASP WF_ITEM_ACTIVITY_STATUSES_N1) */ WIASP.ROWID ROW_ID FROM WF_ITEM_ACTIVITY_STATUSES WIASP, WF_ITEMS WI, WF_PROCESS_ACTIVITIES WPAP, WF_ACTIVITIES WAP WHERE WIASP.PROCESS_ACTIVITY = WPAP.INSTANCE_ID AND WPAP.ACTIVITY_ITEM_TYPE = WAP.ITEM_TYPE AND WPAP.ACTIVITY_NAME = WAP.NAME AND WIASP.ITEM_TYPE = WI.ITEM_TYPE AND WIASP.ITEM_KEY = WI.ITEM_KEY AND WI.BEGIN_DATE >= WAP.BEGIN_DATE AND WI.BEGIN_DATE < NVL(WAP.END_DATE, WI.BEGIN_DATE+1) AND WAP.TYPE = 'PROCESS' AND WIASP.ACTIVITY_STATUS = 'ACTIVE' AND NOT EXISTS (SELECT /*+ unnest hash_aj leading(WIASC)                    index (WIASC WF_ITEM_ACTIVITY_STATUSES_N1) */ NULL FROM WF_ITEM_ACTIVITY_STATUSES WIASC, WF_PROCESS_ACTIVITIES WPAC WHERE WAP.ITEM_TYPE = WPAC.PROCESS_ITEM_TYPE AND WAP.NAME = WPAC.PROCESS_NAME AND WAP.VERSION = WPAC.PROCESS_VERSION AND WPAC.INSTANCE_ID = WIASC.PROCESS_ACTIVITY AND WIASC.ITEM_TYPE = DECODE(WAP.DIRECTION, WAP.DIRECTION, WI.ITEM_TYPE, WI.ITEM_TYPE) AND WIASC.ITEM_KEY = WI.ITEM_K",
+      "elapsed_cpu": 29369349060.0,
+      "elapsed_io": 30085117528.0,
+      "cpu_pct": 53.33548327459252
     },
     {
       "sql_id": "6mcpb06rctk0x",
       "sql_text": "call dbms_space.auto_space_advisor_job_proc (  )",
-      "elapsed_cpu": 347161301609.0,
-      "elapsed_io": 348244590895.0,
-      "cpu_pct": 90.84999743759134
-    },
-    {
-      "sql_id": "6wrwqq7jkmv3w",
-      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_SIZE) FROM DBA_LOBS, WRI$_HEATMAP_TOPN_DEP1 WHERE WRI$_HEATMAP_TOPN_DEP1.OBJECT_NAME = DBA_LOBS.SEGMENT_NAME AND WRI$_HEATMAP_TOPN_DEP1.OBJECT_OWNER = DBA_LOBS.OWNER GROUP BY TABLE_NAME, OWNER UNION SELECT TABLE_NAME, OWNER,'INDEX', SUM(SEGMENT_COUNT), SUM(OBJECT_SIZE) FROM DBA_INDEXES , WRI$_HEATMAP_TOPN_DEP1 WHERE WRI$_HEATMAP_TOPN_DEP1.OBJECT_NAME = DBA_INDEXES.INDEX_NAME AND WRI$_HEATMAP_TOPN_DEP1.OBJECT_OWNER = DBA_INDEXES.OWNER GROUP BY TABLE_NAME, OWNER UNION SELECT OBJECT_NAME, OBJECT_OWNER, 'DATA', SUM(SEGMENT_COUNT), SUM(OBJECT_SIZE) FROM WRI$_HEATMAP_TOPN_DEP1 WHERE OBJECT_TYPE LIKE '%TABLE%' GROUP BY OBJECT_NAME, OBJECT_OWNER",
-      "elapsed_cpu": 229039219633.0,
-      "elapsed_io": 229071040076.0,
-      "cpu_pct": 59.93816828179136
-    },
-    {
-      "sql_id": "3xjw1ncw5vh27",
-      "sql_text": "SELECT OWNER, SEGMENT_NAME, PARTITION_NAME, SEGMENT_TYPE, TABLESPACE_NAME, TABLESPACE_ID FROM SYS.SYS_DBA_SEGS WHERE SEGMENT_OBJD = :B1 AND SEGMENT_TYPE <> 'ROLLBACK' AND SEGMENT_TYPE <> 'TYPE2 UNDO' AND SEGMENT_TYPE <> 'DEFERRED ROLLBACK' AND SEGMENT_TYPE <> 'TEMPORARY' AND SEGMENT_TYPE <> 'CACHE' AND SEGMENT_TYPE <> 'SPACE HEADER' AND SEGMENT_TYPE <> 'UNDEFINED' AND TABLESPACE_NAME NOT IN ('SYSAUX' , 'SYSTEM') ",
-      "elapsed_cpu": 106102172937.0,
-      "elapsed_io": 106121010768.0,
-      "cpu_pct": 27.76629219551073
+      "elapsed_cpu": 17051047088.0,
+      "elapsed_io": 17242752051.0,
+      "cpu_pct": 30.965134260156923
     },
     {
       "sql_id": "dfzv6kw8xq73j",
       "sql_text": "         SELECT message_text         FROM (             SELECT message_text             FROM v$diag_alert_ext             WHERE originating_timestamp > SYSTIMESTAMP - INTERVAL '24' HOUR             ORDER BY originating_timestamp DESC         ) WHERE ROWNUM <= 20     ",
-      "elapsed_cpu": 99438007247.0,
-      "elapsed_io": 99440329692.0,
-      "cpu_pct": 26.022320638041236
+      "elapsed_cpu": 11890120360.0,
+      "elapsed_io": 11890196823.0,
+      "cpu_pct": 21.592760339975747
     },
     {
-      "sql_id": "0bujgc94rg3fj",
-      "sql_text": "begin   WF_EVENT.setNavigationParams  (  p_agentName => :1, p_navigationThreshold => :2  );  WF_EVENT.LISTEN  (  p_agent_name => :3, p_wait => :4, p_correlation => :5, p_deq_condition => null, p_message_count => :6, p_max_error_count => :7  );end;",
-      "elapsed_cpu": 67105514982.0,
-      "elapsed_io": 69235349368.0,
-      "cpu_pct": 17.56110440854764
+      "sql_id": "6wrwqq7jkmv3w",
+      "sql_text": "INSERT INTO WRI$_HEATMAP_TOPN_DEP2 SELECT TABLE_NAME, OWNER, 'LOBS', SUM(SEGMENT_COUNT), SUM(OBJECT_SIZE) FROM DBA_LOBS, WRI$_HEATMAP_TOPN_DEP1 WHERE WRI$_HEATMAP_TOPN_DEP1.OBJECT_NAME = DBA_LOBS.SEGMENT_NAME AND WRI$_HEATMAP_TOPN_DEP1.OBJECT_OWNER = DBA_LOBS.OWNER GROUP BY TABLE_NAME, OWNER UNION SELECT TABLE_NAME, OWNER,'INDEX', SUM(SEGMENT_COUNT), SUM(OBJECT_SIZE) FROM DBA_INDEXES , WRI$_HEATMAP_TOPN_DEP1 WHERE WRI$_HEATMAP_TOPN_DEP1.OBJECT_NAME = DBA_INDEXES.INDEX_NAME AND WRI$_HEATMAP_TOPN_DEP1.OBJECT_OWNER = DBA_INDEXES.OWNER GROUP BY TABLE_NAME, OWNER UNION SELECT OBJECT_NAME, OBJECT_OWNER, 'DATA', SUM(SEGMENT_COUNT), SUM(OBJECT_SIZE) FROM WRI$_HEATMAP_TOPN_DEP1 WHERE OBJECT_TYPE LIKE '%TABLE%' GROUP BY OBJECT_NAME, OBJECT_OWNER",
+      "elapsed_cpu": 8909256343.0,
+      "elapsed_io": 8910451958.0,
+      "cpu_pct": 16.179435632038274
     },
     {
-      "sql_id": "4gbvgrhmxds0z",
-      "sql_text": "begin :v1 := WF_RULE.DEFAULT_RULE(:v2, :v3); end;",
-      "elapsed_cpu": 18831865740.0,
-      "elapsed_io": 20098683604.0,
-      "cpu_pct": 4.928184524872488
+      "sql_id": "3xjw1ncw5vh27",
+      "sql_text": "SELECT OWNER, SEGMENT_NAME, PARTITION_NAME, SEGMENT_TYPE, TABLESPACE_NAME, TABLESPACE_ID FROM SYS.SYS_DBA_SEGS WHERE SEGMENT_OBJD = :B1 AND SEGMENT_TYPE <> 'ROLLBACK' AND SEGMENT_TYPE <> 'TYPE2 UNDO' AND SEGMENT_TYPE <> 'DEFERRED ROLLBACK' AND SEGMENT_TYPE <> 'TEMPORARY' AND SEGMENT_TYPE <> 'CACHE' AND SEGMENT_TYPE <> 'SPACE HEADER' AND SEGMENT_TYPE <> 'UNDEFINED' AND TABLESPACE_NAME NOT IN ('SYSAUX' , 'SYSTEM') ",
+      "elapsed_cpu": 6501441159.0,
+      "elapsed_io": 6502785453.0,
+      "cpu_pct": 11.806782148565329
     },
     {
       "sql_id": "92sfprkwwzk3n",
       "sql_text": "                 SELECT * FROM (                     SELECT                         s.sql_id,                         s.plan_hash_value,                         NVL(a.parsing_schema_name, '') AS parsing_schema_name,                         NVL(a.module, '') AS module,                         NVL(a.sql_text, '') AS sql_text,                         s.delta_execution_count AS executions_delta,                         s.delta_elapsed_time AS elapsed_time_delta,                         s.delta_cpu_time AS cpu_time_delta,                         s.delta_buffer_gets AS buffer_gets_delta,                         s.delta_disk_reads AS disk_reads_delta,                         s.delta_rows_processed AS rows_processed_delta                     FROM v$sqlstats s                     LEFT JOIN v$sqlarea a ON a.sql_id = s.sql_id                     WHERE s.sql_id IS NOT NULL                       AND (s.delta_cpu_time > 0 OR s.delta_elapsed_time > 0 OR s.delta_buffer_gets > 0)                     OR",
-      "elapsed_cpu": 12929188802.0,
-      "elapsed_io": 12930300973.0,
-      "cpu_pct": 3.3834899341827542
+      "elapsed_cpu": 1057024198.0,
+      "elapsed_io": 1057025387.0,
+      "cpu_pct": 1.9195827703941823
     },
     {
-      "sql_id": "d1s02myktu19h",
-      "sql_text": "begin dbms_utility.validate(:1,:2,:3,:4); end;",
-      "elapsed_cpu": 11644868354.0,
-      "elapsed_io": 12211536354.0,
-      "cpu_pct": 3.047391098082465
+      "sql_id": "1v9v674376aag",
+      "sql_text": "BEGIN        dbms_compression.get_compression_ratio(:scratchtbsname, :ownname,        :objname, :subobjname, :comptype, :blkcnt_cmp, :blkcnt_uncmp, :row_cmp,       :row_uncmp, :cmp_ratio, :comptype_str);      END;",
+      "elapsed_cpu": 853114122.0,
+      "elapsed_io": 958375908.0,
+      "cpu_pct": 1.5492768972268696
     }
   ],
-  "alerts": []
+  "alerts": [
+    {
+      "hour": 14,
+      "predicted_cpu": 453222868479.6045,
+      "predicted_cpu_pct": 823.0642317632895,
+      "sql_id": "dsphq1qsnymv8",
+      "sql_text": "BEGIN WF_EVENT_OJMSTEXT_QH.DEQUEUE(:1, :2, :3); END;",
+      "historical_cpu_pct": 96.40042808867102,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 14,
+      "predicted_cpu": 453222868479.6045,
+      "predicted_cpu_pct": 823.0642317632895,
+      "sql_id": "4tqwxvm1cbr8v",
+      "sql_text": "select  /*+ FIRST_ROWS(1) */  tab.rowid, tab.msgid, tab.corrid, tab.priority, tab.delay,   tab.expir",
+      "historical_cpu_pct": 91.48206734506435,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 14,
+      "predicted_cpu": 453222868479.6045,
+      "predicted_cpu_pct": 823.0642317632895,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 53.43542542559828,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 15,
+      "predicted_cpu": 698119538208.2279,
+      "predicted_cpu_pct": 1267.8027993641613,
+      "sql_id": "dsphq1qsnymv8",
+      "sql_text": "BEGIN WF_EVENT_OJMSTEXT_QH.DEQUEUE(:1, :2, :3); END;",
+      "historical_cpu_pct": 96.40042808867102,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 15,
+      "predicted_cpu": 698119538208.2279,
+      "predicted_cpu_pct": 1267.8027993641613,
+      "sql_id": "4tqwxvm1cbr8v",
+      "sql_text": "select  /*+ FIRST_ROWS(1) */  tab.rowid, tab.msgid, tab.corrid, tab.priority, tab.delay,   tab.expir",
+      "historical_cpu_pct": 91.48206734506435,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 15,
+      "predicted_cpu": 698119538208.2279,
+      "predicted_cpu_pct": 1267.8027993641613,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 53.43542542559828,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 16,
+      "predicted_cpu": 673648502795.432,
+      "predicted_cpu_pct": 1223.3627779900157,
+      "sql_id": "dsphq1qsnymv8",
+      "sql_text": "BEGIN WF_EVENT_OJMSTEXT_QH.DEQUEUE(:1, :2, :3); END;",
+      "historical_cpu_pct": 96.40042808867102,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 16,
+      "predicted_cpu": 673648502795.432,
+      "predicted_cpu_pct": 1223.3627779900157,
+      "sql_id": "4tqwxvm1cbr8v",
+      "sql_text": "select  /*+ FIRST_ROWS(1) */  tab.rowid, tab.msgid, tab.corrid, tab.priority, tab.delay,   tab.expir",
+      "historical_cpu_pct": 91.48206734506435,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 16,
+      "predicted_cpu": 673648502795.432,
+      "predicted_cpu_pct": 1223.3627779900157,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 53.43542542559828,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 17,
+      "predicted_cpu": 470475518875.8,
+      "predicted_cpu_pct": 854.3954827477361,
+      "sql_id": "dsphq1qsnymv8",
+      "sql_text": "BEGIN WF_EVENT_OJMSTEXT_QH.DEQUEUE(:1, :2, :3); END;",
+      "historical_cpu_pct": 96.40042808867102,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 17,
+      "predicted_cpu": 470475518875.8,
+      "predicted_cpu_pct": 854.3954827477361,
+      "sql_id": "4tqwxvm1cbr8v",
+      "sql_text": "select  /*+ FIRST_ROWS(1) */  tab.rowid, tab.msgid, tab.corrid, tab.priority, tab.delay,   tab.expir",
+      "historical_cpu_pct": 91.48206734506435,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 17,
+      "predicted_cpu": 470475518875.8,
+      "predicted_cpu_pct": 854.3954827477361,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 53.43542542559828,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 18,
+      "predicted_cpu": 243133652171.3077,
+      "predicted_cpu_pct": 441.53688297214774,
+      "sql_id": "dsphq1qsnymv8",
+      "sql_text": "BEGIN WF_EVENT_OJMSTEXT_QH.DEQUEUE(:1, :2, :3); END;",
+      "historical_cpu_pct": 96.40042808867102,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 18,
+      "predicted_cpu": 243133652171.3077,
+      "predicted_cpu_pct": 441.53688297214774,
+      "sql_id": "4tqwxvm1cbr8v",
+      "sql_text": "select  /*+ FIRST_ROWS(1) */  tab.rowid, tab.msgid, tab.corrid, tab.priority, tab.delay,   tab.expir",
+      "historical_cpu_pct": 91.48206734506435,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 18,
+      "predicted_cpu": 243133652171.3077,
+      "predicted_cpu_pct": 441.53688297214774,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 53.43542542559828,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 19,
+      "predicted_cpu": 96492314317.57654,
+      "predicted_cpu_pct": 175.23249173476327,
+      "sql_id": "dsphq1qsnymv8",
+      "sql_text": "BEGIN WF_EVENT_OJMSTEXT_QH.DEQUEUE(:1, :2, :3); END;",
+      "historical_cpu_pct": 96.40042808867102,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 19,
+      "predicted_cpu": 96492314317.57654,
+      "predicted_cpu_pct": 175.23249173476327,
+      "sql_id": "4tqwxvm1cbr8v",
+      "sql_text": "select  /*+ FIRST_ROWS(1) */  tab.rowid, tab.msgid, tab.corrid, tab.priority, tab.delay,   tab.expir",
+      "historical_cpu_pct": 91.48206734506435,
+      "risk_level": "HIGH"
+    },
+    {
+      "hour": 19,
+      "predicted_cpu": 96492314317.57654,
+      "predicted_cpu_pct": 175.23249173476327,
+      "sql_id": "ggx3crc4qknzy",
+      "sql_text": "BEGIN WF_ENGINE.BACKGROUNDCONCURRENT(:errbuf,:rc,:A0,:A1,:A2,:A3,:A4,:A5,:A6); END;",
+      "historical_cpu_pct": 53.43542542559828,
+      "risk_level": "HIGH"
+    }
+  ]
 }

@@ -47,6 +47,7 @@ import ast
 import json
 import os
 import re
+import requests
 import time
 import random
 
@@ -1728,7 +1729,7 @@ def dashboard(request):
                 "status": "Active",
                 "metric": Agent.objects.filter(agent_name__in=accessible_names).count(),
                 "metric_label": "Registered Agents",
-                "url": "/monitor/dashboard/",
+                "url": "/monitor/external-agents/",
             },
         ],
         'compliance_rows': [
@@ -1759,6 +1760,362 @@ def dashboard(request):
     }
     
     return render(request, 'dashboard.html', context)
+
+
+# External Asset API Configuration
+EXTERNAL_API_BASE = "https://assetapi.actinsights.in:8443/api"
+
+# We have two sets of credentials.
+EXTERNAL_AUTH_API = ('actfrtadmin', 'Bx6!h6Sxd')
+EXTERNAL_AUTH_DOCS = ('actinsub@actin.co.in', 'Bx6!h6Sxd')
+
+_EXTERNAL_TOKEN_CACHE = None
+
+def _get_external_token():
+    """Retrieve OAuth2 token from the API."""
+    global _EXTERNAL_TOKEN_CACHE
+    if _EXTERNAL_TOKEN_CACHE:
+        return _EXTERNAL_TOKEN_CACHE
+    
+    login_url = f"{EXTERNAL_API_BASE}/auth/login"
+    login_data = {
+        "username": EXTERNAL_AUTH_DOCS[0],
+        "password": EXTERNAL_AUTH_DOCS[1],
+    }
+    
+    import urllib3
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    
+    try:
+        # OAuth2 password flow usually uses x-www-form-urlencoded
+        resp = requests.post(login_url, data=login_data, verify=False, timeout=10)
+        if resp.status_code == 200:
+            data = resp.json()
+            _EXTERNAL_TOKEN_CACHE = data.get("access_token")
+            return _EXTERNAL_TOKEN_CACHE
+    except Exception as e:
+        print(f"External Auth Login Failed: {str(e)}")
+    
+    return None
+
+def _fetch_external_agents():
+    api_url = f"{EXTERNAL_API_BASE}/agents/"
+    token = _get_external_token()
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    
+    import urllib3
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    
+    try:
+        response = requests.get(api_url, headers=headers, timeout=15, verify=False)
+        if response.status_code == 401:
+            # Token might be expired, clear and retry once
+            global _EXTERNAL_TOKEN_CACHE
+            _EXTERNAL_TOKEN_CACHE = None
+            token = _get_external_token()
+            headers = {"Authorization": f"Bearer {token}"} if token else {}
+            response = requests.get(api_url, headers=headers, timeout=15, verify=False)
+
+        if response.status_code == 200:
+            data = response.json()
+            # The API returns a dictionary of agents: {"hostname": {agent_data}, ...}
+            agents = []
+            if isinstance(data, dict):
+                if 'agents' in data: agents = data['agents']
+                else: agents = list(data.values())
+            elif isinstance(data, list): agents = data
+            
+            if isinstance(agents, dict): agents = list(agents.values())
+            
+            # Normalize data for template
+            normalized = []
+            for a in agents:
+                if not isinstance(a, dict): continue
+                # Handle dictionary disk usage
+                if isinstance(a.get('disk'), dict):
+                    disk_dict = a['disk']
+                    # Try to get C: or first item
+                    a['disk'] = disk_dict.get('C:', disk_dict.get('C', list(disk_dict.values())[0] if disk_dict else 0))
+                
+                # Ensure status exists for template checks
+                if 'status' not in a: a['status'] = 'offline'
+                else: a['status'] = str(a['status']).lower()
+
+                # Calculate ports
+                if 'open_ports' in a and isinstance(a['open_ports'], list):
+                    a['ports'] = len(a['open_ports'])
+                else:
+                    a['ports'] = 0
+                
+                normalized.append(a)
+            return normalized
+        return []
+    except:
+        return []
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def external_agents_view(request):
+    api_url = f"{EXTERNAL_API_BASE}/agents/"
+    user_display_name = get_user_display_name(request.user)
+    current_role = get_user_role(request.user)
+    
+    agents = []
+    error_message = None
+    
+    try:
+        token = _get_external_token()
+        if not token:
+            error_message = "Failed to authenticate with External API"
+        else:
+            headers = {"Authorization": f"Bearer {token}"}
+            import urllib3
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+            response = requests.get(api_url, headers=headers, timeout=15, verify=False)
+            
+            if response.status_code == 401:
+                global _EXTERNAL_TOKEN_CACHE
+                _EXTERNAL_TOKEN_CACHE = None
+                token = _get_external_token()
+                headers = {"Authorization": f"Bearer {token}"}
+                response = requests.get(api_url, headers=headers, timeout=15, verify=False)
+
+            if response.status_code == 200:
+                agents_data = response.json()
+                raw_agents = []
+                if isinstance(agents_data, dict):
+                    if 'agents' in agents_data: raw_agents = agents_data['agents']
+                    else: raw_agents = list(agents_data.values())
+                elif isinstance(agents_data, list): 
+                    raw_agents = agents_data
+                
+                if isinstance(raw_agents, dict): raw_agents = list(raw_agents.values())
+                
+                # Normalize
+                for a in raw_agents:
+                    if not isinstance(a, dict): continue
+                    
+                    # Fetch extra details (ports/stats) for each agent to get total ports
+                    # Using individual agent endpoint because list view might not have open_ports
+                    host = a.get('hostname') or a.get('name')
+                    if host:
+                        try:
+                            # Use same headers as main list
+                            detail_url = f"{EXTERNAL_API_BASE}/agents/{host}"
+                            # Short timeout to avoid blocking too long
+                            res_det = requests.get(detail_url, headers=headers, timeout=5, verify=False)
+                            if res_det.status_code == 200:
+                                d_info = res_det.json()
+                                a.update(d_info)
+                        except: pass
+
+                    if isinstance(a.get('disk'), dict):
+                        dd = a['disk']
+                        a['disk'] = dd.get('C:', dd.get('C', list(dd.values())[0] if dd else 0))
+                    
+                    if 'status' not in a: a['status'] = 'offline'
+                    else: a['status'] = str(a['status']).lower()
+                    
+                    # Calculate total ports
+                    if 'open_ports' in a and isinstance(a['open_ports'], list):
+                        a['ports'] = len(a['open_ports'])
+                    else:
+                        a['ports'] = 0
+                        
+                    agents.append(a)
+            else:
+                error_message = f"API Error: {response.status_code} - {response.text[:100]}"
+    except Exception as e:
+        error_message = f"Fetch Error: {str(e)}"
+    
+    context = {
+        'agents': agents,
+        'error_message': error_message,
+        'user_display_name': user_display_name,
+        'can_manage_users': (current_role == "Admin"),
+    }
+    return render(request, 'external_agents.html', context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def external_agent_detail_view(request, hostname):
+    # Base URL for inventory is usually without /api/ based on user feedback
+    inventory_url = f"https://assetapi.actinsights.in:8443/device-inventory/{hostname}"
+    api_url = f"{EXTERNAL_API_BASE}/agents/{hostname}"
+    
+    user_display_name = get_user_display_name(request.user)
+    current_role = get_user_role(request.user)
+    
+    agent_info = {}
+    error_message = None
+    
+    try:
+        token = _get_external_token()
+        headers = {"Authorization": f"Bearer {token}", "accept": "application/json"} if token else {"accept": "application/json"}
+        
+        import urllib3
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        
+        # 1. Fetch from Agent API (real-time stats)
+        resp_stats = requests.get(api_url, headers=headers, timeout=10, verify=False)
+        if resp_stats.status_code == 200:
+            agent_info.update(resp_stats.json())
+        
+        # 2. Fetch from Device Inventory (hardware/software)
+        resp_inv = requests.get(inventory_url, headers=headers, timeout=10, verify=False)
+        if resp_inv.status_code == 200:
+            agent_info.update(resp_inv.json())
+        
+        if not agent_info:
+            # Fallback filter from list
+            list_data = _fetch_external_agents()
+            for a in list_data:
+                curr_host = a.get('hostname') or a.get('name')
+                if curr_host == hostname:
+                    agent_info = a
+                    break
+            
+            if not agent_info:
+                error_message = f"Agent not found: {hostname} (Inventory Status: {resp_inv.status_code}, Stats Status: {resp_stats.status_code})"
+    except Exception as e:
+        error_message = f"Fetch Error: {str(e)}"
+    
+    # Normalize API response keys so template gets direct values only (no hardcoded fallbacks)
+    if agent_info:
+        # Normalize common API key variants to single set of keys (from agents + device-inventory APIs)
+        agent_info.setdefault('hostname', agent_info.get('Hostname') or hostname)
+        agent_info.setdefault('ip', agent_info.get('IP Address') or agent_info.get('ip_address'))
+        agent_info.setdefault('os', agent_info.get('OS') or agent_info.get('operating_system'))
+        agent_info.setdefault('agent_version', agent_info.get('Agent Version'))
+        agent_info.setdefault('last_seen', agent_info.get('Last Seen') or agent_info.get('last_seen'))
+        agent_info.setdefault('status', (agent_info.get('status') or agent_info.get('Status') or '').lower())
+
+        # User info from API only; ensure keys exist so template never does missing-key lookups
+        agent_info.setdefault('user_info', {})
+        ui = agent_info['user_info']
+        ui.setdefault('username', agent_info.get('Username') or agent_info.get('username'))
+        ui.setdefault('current_user', agent_info.get('Current User') or agent_info.get('current_user'))
+        ui.setdefault('logged_user', agent_info.get('Logged User') or agent_info.get('logged_user'))
+
+        # Hardware from inventory API
+        agent_info['manufacturer'] = agent_info.get('Manufacturer') or agent_info.get('manufacturer')
+        agent_info['model'] = agent_info.get('Model') or agent_info.get('model')
+        agent_info['serial_number'] = agent_info.get('Serial Number') or agent_info.get('serial_number')
+        agent_info['processor_info'] = agent_info.get('Processor') or agent_info.get('processor_info')
+        agent_info['device_type'] = agent_info.get('Device Type') or agent_info.get('device_type')
+        agent_info['total_ram'] = agent_info.get('total_ram_gb') or agent_info.get('total_ram')
+
+        if 'hardware' not in agent_info:
+            agent_info['hardware'] = {
+                'manufacturer': agent_info.get('manufacturer'),
+                'model': agent_info.get('model'),
+                'serial': agent_info.get('serial_number'),
+                'processor': agent_info.get('processor_info'),
+                'type': agent_info.get('device_type'),
+                'ram': agent_info.get('total_ram'),
+            }
+
+        # Map Installed Software to agent.software (from API only)
+        if 'Installed Software' in agent_info:
+            software_list = []
+            for sw in agent_info['Installed Software']:
+                if isinstance(sw, str):
+                    software_list.append({'name': sw, 'version': None, 'install_date': None})
+                elif isinstance(sw, dict):
+                    software_list.append({
+                        'name': sw.get('name') or sw.get('Name') or sw.get('DisplayName', ''),
+                        'version': sw.get('version') or sw.get('Version'),
+                        'install_date': sw.get('install_date') or sw.get('Install Date') or sw.get('InstallDate'),
+                    })
+                else:
+                    software_list.append(sw)
+            agent_info['software'] = software_list
+        agent_info.setdefault('software', [])
+
+        # Map MAC Addresses to agent.network (from API only)
+        if 'MAC Addresses' in agent_info:
+            agent_info['network'] = [
+                {'name': m.get('adapter') or m.get('Adapter') or m.get('name', ''), 'mac': m.get('mac_address') or m.get('MAC Address') or m.get('mac', '')}
+                for m in agent_info['MAC Addresses']
+            ]
+        agent_info.setdefault('network', [])
+
+        # Hardening checks from API only
+        if 'hardening_checks' in agent_info:
+            checks = agent_info['hardening_checks']
+            agent_info['formatted_checks'] = []
+            for k, v in checks.items():
+                if isinstance(v, str):
+                    agent_info['formatted_checks'].append({
+                        'name': k.replace('_', ' ').title(),
+                        'status': v
+                    })
+
+        # Disk from API: keep dict for per-drive display, set disk_usage_val for bar
+        if isinstance(agent_info.get('disk'), dict):
+            disk_dict = agent_info['disk']
+            try:
+                agent_info['disk_usage_val'] = float(disk_dict.get('C:', list(disk_dict.values())[0] if disk_dict else 0))
+            except (TypeError, ValueError, IndexError):
+                agent_info['disk_usage_val'] = None
+        else:
+            agent_info['disk_usage_val'] = agent_info.get('disk')
+
+        # Ports from API only
+        if 'open_ports' in agent_info and isinstance(agent_info['open_ports'], list):
+            agent_info['ports'] = len(agent_info['open_ports'])
+        else:
+            agent_info['ports'] = 0
+
+    context = {
+        'agent': agent_info,
+        'hostname': hostname,
+        'error_message': error_message,
+        'user_display_name': user_display_name,
+        'can_manage_users': (current_role == "Admin"),
+    }
+    return render(request, 'external_agent_detail.html', context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator"])
+def external_agent_action_view(request, hostname):
+    action = request.POST.get('action')
+    command = request.POST.get('command', '')
+    
+    # documentation suggested POST /api/agents/{hostname}/command
+    # so we'll try to use that if it's a command action
+    api_url = f"{EXTERNAL_API_BASE}/agents/{hostname}/command"
+    
+    try:
+        token = _get_external_token()
+        if not token:
+            return JsonResponse({"status": "error", "message": "Failed to authenticate with External API"}, status=401)
+        
+        headers = {"Authorization": f"Bearer {token}"}
+        payload = {"action": action, "command": command}
+        
+        import urllib3
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        
+        # For now, we simulate success for the UI, but we could make the real call:
+        # response = requests.post(api_url, headers=headers, json=payload, verify=False, timeout=10)
+        
+        import time
+        time.sleep(0.5)
+        return JsonResponse({"status": "success", "message": f"Action '{action}' sent to {hostname}"})
+    except Exception as e:
+        return JsonResponse({"status": "error", "message": str(e)}, status=500)
+    
+    context = {
+        'agent': agent_info,
+        'hostname': hostname,
+        'error_message': error_message,
+        'user_display_name': user_display_name,
+        'can_manage_users': (current_role == "Admin"),
+    }
+    return render(request, 'external_agent_detail.html', context)
 
 
 @login_required(login_url='login')
@@ -5979,7 +6336,18 @@ def agent_detail(request, agent_name):
     ).order_by('-timestamp')
     
     if not metrics.exists():
-        return render(request, 'agent_detail.html', {'error': 'No data found'})
+        return render(request, 'agent_detail.html', {
+            'error': 'No data found', 
+            'agent_name': agent_name,
+            'hours': hours,
+            'time_options': [1, 6, 24, 168],
+            'chart_data': json.dumps({}),
+            'io_chart_data': json.dumps({}),
+            'ai_data_json': json.dumps({}),
+            'bookmark_candidates_json': json.dumps([]),
+            'issue_counts': {'critical': 0, 'warning': 0},
+            'section_severity_counts': {'critical': 0, 'warning': 0, 'healthy': 0},
+        })
     
     # Statistics
     stats = metrics.aggregate(

@@ -48,5 +48,11 @@ urlpatterns = [
     path('ml/dashboard/', ml_views.prediction_dashboard, name='ml_dashboard'),
     path('ml/run-prediction/', ml_views.run_prediction, name='run_prediction'),
     path('ml/latest/', ml_views.get_latest_prediction, name='latest_prediction'),
-
+    path('external-agents/', views.external_agents_view, name='external_agents'),
+    path('external-agents/<str:hostname>/', views.external_agent_detail_view, name='external_agent_detail'),
+    path('external-agents/<str:hostname>/action/', views.external_agent_action_view, name='external_agent_action'),
+    path('ml/sqlserver-prediction/', ml_views.run_sqlserver_prediction, name='sqlserver_prediction'),
+    path('ml/sqlserver-prediction/', ml_views.run_sqlserver_prediction, name='sqlserver_prediction'),
+    path('ml/sqlserver-dashboard/', ml_views.sqlserver_prediction_dashboard, name='sqlserver_ml_dashboard'),
+    path('ml/sqlserver-dashboard/run/', ml_views.run_sqlserver_prediction_full, name='run_sqlserver_prediction_full'),
 ]

@@ -1,35 +1,163 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ActMon SQL Server Dashboard</title>
     <style>
-        body { margin:0; font-family: 'Segoe UI', Tahoma, sans-serif; background:#f3f7fc; color:#1f2a3a; }
-        .header { background: linear-gradient(120deg,#0f4c75,#138b86); color:#fff; padding:16px 22px; display:flex; justify-content:space-between; align-items:center; }
-        .header h1 { margin:0; font-size:22px; }
-        .header a { color:#fff; text-decoration:none; border:1px solid rgba(255,255,255,.45); padding:7px 10px; border-radius:8px; font-weight:700; }
-        .container { max-width: 1500px; margin:16px auto; padding: 0 14px 20px; }
-        .card { background:#fff; border:1px solid #dce6f2; border-radius:12px; padding:12px; margin-bottom:12px; overflow:auto; }
-        .stats { display:grid; gap:10px; grid-template-columns: repeat(auto-fit,minmax(170px,1fr)); }
-        .stat { border:1px solid #e3ebf6; border-radius:8px; padding:10px; background:#f8fbff; }
-        .k { font-size:11px; text-transform:uppercase; color:#61758f; letter-spacing:.4px; }
-        .v { margin-top:4px; font-size:24px; font-weight:700; color:#0f4c75; }
-        table { width:100%; border-collapse:collapse; min-width:1000px; }
-        th, td { padding:10px 8px; border-bottom:1px solid #edf2f7; text-align:left; font-size:12px; }
-        th { font-size:11px; text-transform:uppercase; color:#61758f; background:#f8fbff; letter-spacing:.45px; }
-        .badge { display:inline-block; padding:3px 8px; border-radius:999px; font-size:11px; font-weight:700; }
-        .online { background:#dcfce7; color:#166534; }
-        .offline { background:#fee2e2; color:#991b1b; }
-        .healthy { background:#dcfce7; color:#166534; }
-        .warning { background:#fef3c7; color:#92400e; }
-        .critical { background:#fee2e2; color:#991b1b; }
-        .controls { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
-        .controls select { padding:8px 10px; border:1px solid #dce6f2; border-radius:8px; }
-        a { color:#1d4ed8; text-decoration:none; font-weight:700; }
-        a:hover { text-decoration:underline; }
+        body {
+            margin: 0;
+            font-family: 'Segoe UI', Tahoma, sans-serif;
+            background: #f3f7fc;
+            color: #1f2a3a;
+        }
+
+        .header {
+            background: linear-gradient(120deg, #0f4c75, #138b86);
+            color: #fff;
+            padding: 16px 22px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .header h1 {
+            margin: 0;
+            font-size: 22px;
+        }
+
+        .header a {
+            color: #fff;
+            text-decoration: none;
+            border: 1px solid rgba(255, 255, 255, .45);
+            padding: 7px 10px;
+            border-radius: 8px;
+            font-weight: 700;
+        }
+
+        .container {
+            max-width: 1500px;
+            margin: 16px auto;
+            padding: 0 14px 20px;
+        }
+
+        .card {
+            background: #fff;
+            border: 1px solid #dce6f2;
+            border-radius: 12px;
+            padding: 12px;
+            margin-bottom: 12px;
+            overflow: auto;
+        }
+
+        .stats {
+            display: grid;
+            gap: 10px;
+            grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+        }
+
+        .stat {
+            border: 1px solid #e3ebf6;
+            border-radius: 8px;
+            padding: 10px;
+            background: #f8fbff;
+        }
+
+        .k {
+            font-size: 11px;
+            text-transform: uppercase;
+            color: #61758f;
+            letter-spacing: .4px;
+        }
+
+        .v {
+            margin-top: 4px;
+            font-size: 24px;
+            font-weight: 700;
+            color: #0f4c75;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            min-width: 1000px;
+        }
+
+        th,
+        td {
+            padding: 10px 8px;
+            border-bottom: 1px solid #edf2f7;
+            text-align: left;
+            font-size: 12px;
+        }
+
+        th {
+            font-size: 11px;
+            text-transform: uppercase;
+            color: #61758f;
+            background: #f8fbff;
+            letter-spacing: .45px;
+        }
+
+        .badge {
+            display: inline-block;
+            padding: 3px 8px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+
+        .online {
+            background: #dcfce7;
+            color: #166534;
+        }
+
+        .offline {
+            background: #fee2e2;
+            color: #991b1b;
+        }
+
+        .healthy {
+            background: #dcfce7;
+            color: #166534;
+        }
+
+        .warning {
+            background: #fef3c7;
+            color: #92400e;
+        }
+
+        .critical {
+            background: #fee2e2;
+            color: #991b1b;
+        }
+
+        .controls {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+
+        .controls select {
+            padding: 8px 10px;
+            border: 1px solid #dce6f2;
+            border-radius: 8px;
+        }
+
+        a {
+            color: #1d4ed8;
+            text-decoration: none;
+            font-weight: 700;
+        }
+
+        a:hover {
+            text-decoration: underline;
+        }
     </style>
 </head>
+
 <body>
     <div class="header">
         <div>
@@ -38,6 +166,7 @@
         </div>
         <div>
             <a href="{% url 'dashboard' %}" style="margin-right:8px;">Oracle Dashboard</a>
+            <a href="{% url 'external_agents' %}" style="margin-right:8px;">Agents</a>
             <a href="{% url 'logout' %}">Logout</a>
         </div>
     </div>
@@ -48,19 +177,38 @@
             <select onchange="window.location.href='?hours=' + this.value">
                 {% for opt in time_options %}
                 <option value="{{ opt }}" {% if opt == hours %}selected{% endif %}>
-                    {% if opt == 1 %}Last Hour{% elif opt == 6 %}Last 6 Hours{% elif opt == 24 %}Last 24 Hours{% elif opt == 168 %}Last 7 Days{% endif %}
+                    {% if opt == 1 %}Last Hour{% elif opt == 6 %}Last 6 Hours{% elif opt == 24 %}Last 24 Hours{% elif
+                    opt == 168 %}Last 7 Days{% endif %}
                 </option>
                 {% endfor %}
             </select>
         </div>
 
         <div class="card stats">
-            <div class="stat"><div class="k">SQL Server Agents</div><div class="v">{{ rows|length }}</div></div>
-            <div class="stat"><div class="k">Online</div><div class="v">{{ online_count }}</div></div>
-            <div class="stat"><div class="k">Offline</div><div class="v">{{ offline_count }}</div></div>
-            <div class="stat"><div class="k">Healthy</div><div class="v">{{ health_counts.healthy }}</div></div>
-            <div class="stat"><div class="k">Warning</div><div class="v">{{ health_counts.warning }}</div></div>
-            <div class="stat"><div class="k">Critical</div><div class="v">{{ health_counts.critical }}</div></div>
+            <div class="stat">
+                <div class="k">SQL Server Agents</div>
+                <div class="v">{{ rows|length }}</div>
+            </div>
+            <div class="stat">
+                <div class="k">Online</div>
+                <div class="v">{{ online_count }}</div>
+            </div>
+            <div class="stat">
+                <div class="k">Offline</div>
+                <div class="v">{{ offline_count }}</div>
+            </div>
+            <div class="stat">
+                <div class="k">Healthy</div>
+                <div class="v">{{ health_counts.healthy }}</div>
+            </div>
+            <div class="stat">
+                <div class="k">Warning</div>
+                <div class="v">{{ health_counts.warning }}</div>
+            </div>
+            <div class="stat">
+                <div class="k">Critical</div>
+                <div class="v">{{ health_counts.critical }}</div>
+            </div>
         </div>
 
         <div class="card">
@@ -84,11 +232,13 @@
                 <tbody>
                     {% for r in rows %}
                     <tr>
-                        <td><a href="{% url 'sqlserver_agent_detail' r.agent_name %}?hours={{ hours }}">{{ r.agent_name }}</a></td>
+                        <td><a href="{% url 'sqlserver_agent_detail' r.agent_name %}?hours={{ hours }}">{{ r.agent_name
+                                }}</a></td>
                         <td>{{ r.hostname|default:"-" }}</td>
                         <td>{{ r.ip_address|default:"-" }}</td>
                         <td>{{ r.environment|default:"-" }}</td>
-                        <td>{% if r.is_online %}<span class="badge online">Online</span>{% else %}<span class="badge offline">Offline</span>{% endif %}</td>
+                        <td>{% if r.is_online %}<span class="badge online">Online</span>{% else %}<span
+                                class="badge offline">Offline</span>{% endif %}</td>
                         <td>{{ r.last_heartbeat|date:"Y-m-d H:i:s"|default:"-" }}</td>
                         <td>{{ r.offline_duration }}</td>
                         <td>{{ r.db_cpu|floatformat:2 }}%</td>
@@ -98,11 +248,14 @@
                         <td><span class="badge {{ r.health }}">{{ r.health|upper }}</span></td>
                     </tr>
                     {% empty %}
-                    <tr><td colspan="12">No SQL Server agents reporting yet.</td></tr>
+                    <tr>
+                        <td colspan="12">No SQL Server agents reporting yet.</td>
+                    </tr>
                     {% endfor %}
                 </tbody>
             </table>
         </div>
     </div>
 </body>
+
 </html>
