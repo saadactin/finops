@@ -87,6 +87,132 @@ def _run_cloud_auto_discovery_scoped(provider, discover_fn, accessible_account_i
     return {"ran": ran, "errors": errors, "interval_minutes": interval}
 
 
+def _external_agent_monitoring_critical_count():
+    api_base_url = str(
+        getattr(settings, "ACTINSIGHTS_API_BASE_URL", "")
+        or os.getenv("ACTINSIGHTS_API_BASE_URL", "https://assetapi.actinsights.in:8443")
+    ).rstrip("/")
+    username = str(
+        getattr(settings, "ACTINSIGHTS_API_USERNAME", "")
+        or os.getenv("ACTINSIGHTS_API_USERNAME", "")
+    ).strip()
+    password = str(
+        getattr(settings, "ACTINSIGHTS_API_PASSWORD", "")
+        or os.getenv("ACTINSIGHTS_API_PASSWORD", "")
+    ).strip()
+    timeout_sec = max(
+        int(
+            getattr(settings, "ACTINSIGHTS_API_TIMEOUT_SEC", 0)
+            or os.getenv("ACTINSIGHTS_API_TIMEOUT_SEC", "20")
+        ),
+        5,
+    )
+    verify_ssl_setting = (
+        getattr(settings, "ACTINSIGHTS_API_VERIFY_SSL", None)
+        if getattr(settings, "ACTINSIGHTS_API_VERIFY_SSL", None) is not None
+        else os.getenv("ACTINSIGHTS_API_VERIFY_SSL", "1")
+    )
+    ca_bundle_path = str(
+        getattr(settings, "ACTINSIGHTS_API_CA_BUNDLE", "")
+        or os.getenv("ACTINSIGHTS_API_CA_BUNDLE", "")
+    ).strip()
+    if isinstance(verify_ssl_setting, bool):
+        verify_ssl = verify_ssl_setting
+    else:
+        verify_ssl = str(verify_ssl_setting).strip().lower() in {"1", "true", "yes", "on"}
+    verify_arg = ca_bundle_path if ca_bundle_path else verify_ssl
+
+    if not (api_base_url and username and password):
+        return None
+
+    try:
+        import requests
+    except Exception:
+        return None
+
+    if verify_arg is False:
+        try:
+            import urllib3
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        except Exception:
+            pass
+
+    try:
+        login_resp = requests.post(
+            f"{api_base_url}/api/auth/login",
+            data={"username": username, "password": password},
+            timeout=min(timeout_sec, 8),
+            verify=verify_arg,
+        )
+        if login_resp.status_code >= 400:
+            return None
+        login_json = login_resp.json() if login_resp.content else {}
+        token = str(login_json.get("access_token") or "").strip() if isinstance(login_json, dict) else ""
+        if not token:
+            return None
+        live_resp = requests.get(
+            f"{api_base_url}/api/metrics/agents/live",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=min(timeout_sec, 8),
+            verify=verify_arg,
+        )
+        if live_resp.status_code >= 400:
+            return None
+        payload = live_resp.json()
+    except Exception:
+        return None
+
+    if not isinstance(payload, list):
+        return None
+
+    def _to_float(value, default=0.0):
+        try:
+            return float(value)
+        except Exception:
+            return float(default)
+
+    def _max_disk_percent(value):
+        if isinstance(value, dict):
+            vals = [_to_float(v, 0.0) for v in value.values()]
+            return max(vals) if vals else 0.0
+        return _to_float(value, 0.0)
+
+    critical_count = 0
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        status = str(item.get("status", "") or "").strip().lower()
+        cpu_value = _to_float(item.get("cpu_usage"), 0.0)
+        memory_value = _to_float(item.get("memory_percent"), 0.0)
+        disk_value = _max_disk_percent(item.get("disk_percent"))
+        open_ports_count = int(_to_float(item.get("open_ports_count"), 0))
+
+        severity_rank = 0
+        if status != "online":
+            severity_rank = max(severity_rank, 2)
+        if cpu_value >= 90:
+            severity_rank = max(severity_rank, 2)
+        elif cpu_value >= 75:
+            severity_rank = max(severity_rank, 1)
+        if memory_value >= 92:
+            severity_rank = max(severity_rank, 2)
+        elif memory_value >= 82:
+            severity_rank = max(severity_rank, 1)
+        if disk_value >= 95:
+            severity_rank = max(severity_rank, 2)
+        elif disk_value >= 85:
+            severity_rank = max(severity_rank, 1)
+        if open_ports_count >= 55:
+            severity_rank = max(severity_rank, 2)
+        elif open_ports_count >= 35:
+            severity_rank = max(severity_rank, 1)
+
+        if severity_rank >= 2:
+            critical_count += 1
+
+    return int(critical_count)
+
+
 @api_view(['POST'])
 @throttle_classes([AgentIngestThrottle])
 def receive_agent_data(request):
@@ -1639,6 +1765,12 @@ def dashboard(request):
         if oracle_monitor_agent
         else "/monitor/dashboard/?instance_type=Oracle"
     )
+    external_critical_count = _external_agent_monitoring_critical_count()
+    if external_critical_count is None:
+        agent_monitoring_critical_count = int(request.session.get("agent_monitoring_critical_count_cache", 0) or 0)
+    else:
+        agent_monitoring_critical_count = int(external_critical_count)
+        request.session["agent_monitoring_critical_count_cache"] = agent_monitoring_critical_count
 
     context = {
         'user_display_name': user_display_name,
@@ -1756,9 +1888,739 @@ def dashboard(request):
         'show_no_instance_access_message': (current_role != "Admin" and len(accessible_names) == 0),
         'show_no_agent_data_message': (len(agent_overview) == 0),
         'can_manage_users': (current_role == "Admin"),
+        'agent_monitoring_critical_count': int(agent_monitoring_critical_count or 0),
     }
     
     return render(request, 'dashboard.html', context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def agent_monitoring(request):
+    from urllib.parse import quote
+    api_base_url = str(
+        getattr(settings, "ACTINSIGHTS_API_BASE_URL", "")
+        or os.getenv("ACTINSIGHTS_API_BASE_URL", "https://assetapi.actinsights.in:8443")
+    ).rstrip("/")
+    username = str(
+        getattr(settings, "ACTINSIGHTS_API_USERNAME", "")
+        or os.getenv("ACTINSIGHTS_API_USERNAME", "")
+    ).strip()
+    password = str(
+        getattr(settings, "ACTINSIGHTS_API_PASSWORD", "")
+        or os.getenv("ACTINSIGHTS_API_PASSWORD", "")
+    ).strip()
+    timeout_sec = max(
+        int(
+            getattr(settings, "ACTINSIGHTS_API_TIMEOUT_SEC", 0)
+            or os.getenv("ACTINSIGHTS_API_TIMEOUT_SEC", "20")
+        ),
+        5,
+    )
+    verify_ssl_setting = (
+        getattr(settings, "ACTINSIGHTS_API_VERIFY_SSL", None)
+        if getattr(settings, "ACTINSIGHTS_API_VERIFY_SSL", None) is not None
+        else os.getenv("ACTINSIGHTS_API_VERIFY_SSL", "1")
+    )
+    ca_bundle_path = str(
+        getattr(settings, "ACTINSIGHTS_API_CA_BUNDLE", "")
+        or os.getenv("ACTINSIGHTS_API_CA_BUNDLE", "")
+    ).strip()
+
+    if isinstance(verify_ssl_setting, bool):
+        verify_ssl = verify_ssl_setting
+    else:
+        verify_ssl = str(verify_ssl_setting).strip().lower() in {"1", "true", "yes", "on"}
+    verify_arg = ca_bundle_path if ca_bundle_path else verify_ssl
+
+    context = {
+        "agents": [],
+        "online_count": 0,
+        "offline_count": 0,
+        "error": "",
+        "api_base_url": api_base_url,
+    }
+
+    if not username or not password:
+        context["error"] = (
+            "Missing external API credentials. Set ACTINSIGHTS_API_USERNAME and ACTINSIGHTS_API_PASSWORD."
+        )
+        return render(request, "agent_monitoring.html", context)
+
+    try:
+        import requests
+    except Exception as ex:
+        context["error"] = f"'requests' dependency is unavailable: {ex}"
+        return render(request, "agent_monitoring.html", context)
+
+    if verify_arg is False:
+        try:
+            import urllib3
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        except Exception:
+            pass
+
+    login_url = f"{api_base_url}/api/auth/login"
+    metrics_url = f"{api_base_url}/api/metrics/agents/live"
+
+    try:
+        login_resp = requests.post(
+            login_url,
+            data={"username": username, "password": password},
+            timeout=timeout_sec,
+            verify=verify_arg,
+        )
+    except Exception as ex:
+        msg = f"Failed to reach login API: {ex}"
+        if "CERTIFICATE_VERIFY_FAILED" in str(ex) or "SSLCertVerificationError" in str(ex):
+            msg += (
+                " | Set ACTINSIGHTS_API_CA_BUNDLE to your CA bundle path, "
+                "or set ACTINSIGHTS_API_VERIFY_SSL=False for non-production/internal testing."
+            )
+        context["error"] = msg
+        return render(request, "agent_monitoring.html", context)
+
+    if login_resp.status_code >= 400:
+        body = (login_resp.text or "").strip()
+        if len(body) > 300:
+            body = body[:300] + "..."
+        context["error"] = f"Login failed ({login_resp.status_code}): {body}"
+        return render(request, "agent_monitoring.html", context)
+
+    token = ""
+    try:
+        login_json = login_resp.json()
+        if isinstance(login_json, dict):
+            token = str(login_json.get("access_token") or "").strip()
+    except Exception:
+        token = ""
+
+    if not token:
+        context["error"] = "Login succeeded but no access token was returned."
+        return render(request, "agent_monitoring.html", context)
+
+    try:
+        agents_resp = requests.get(
+            metrics_url,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=timeout_sec,
+            verify=verify_arg,
+        )
+    except Exception as ex:
+        context["error"] = f"Failed to fetch live agents: {ex}"
+        return render(request, "agent_monitoring.html", context)
+
+    if agents_resp.status_code >= 400:
+        body = (agents_resp.text or "").strip()
+        if len(body) > 300:
+            body = body[:300] + "..."
+        context["error"] = f"Live agents API failed ({agents_resp.status_code}): {body}"
+        return render(request, "agent_monitoring.html", context)
+
+    try:
+        payload = agents_resp.json()
+    except Exception as ex:
+        context["error"] = f"Live agents API returned invalid JSON: {ex}"
+        return render(request, "agent_monitoring.html", context)
+
+    if not isinstance(payload, list):
+        context["error"] = "Live agents API returned unexpected response format."
+        return render(request, "agent_monitoring.html", context)
+
+    rows = []
+    os_counts = {}
+    online_count = 0
+    offline_count = 0
+    critical_count = 0
+    warning_count = 0
+    healthy_count = 0
+    total_cpu = 0.0
+    total_memory = 0.0
+    total_disk = 0.0
+    metric_rows = 0
+
+    def _to_float(value, default=0.0):
+        try:
+            return float(value)
+        except Exception:
+            return float(default)
+
+    def _max_disk_percent(value):
+        if isinstance(value, dict):
+            vals = [_to_float(v, 0.0) for v in value.values()]
+            return max(vals) if vals else 0.0
+        return _to_float(value, 0.0)
+
+    def _normalize_os_label(raw_value):
+        raw = str(raw_value or "").strip()
+        if not raw:
+            return "Unknown"
+        low = raw.lower()
+        if "windows server" in low:
+            return "Windows Server"
+        if "windows" in low:
+            return "Windows"
+        if "ubuntu" in low:
+            return "Ubuntu Linux"
+        if "red hat" in low or "rhel" in low:
+            return "RHEL"
+        if "centos" in low:
+            return "CentOS"
+        if "debian" in low:
+            return "Debian Linux"
+        if "linux" in low:
+            return "Linux"
+        if "mac os" in low or "macos" in low or "darwin" in low:
+            return "macOS"
+        return raw
+
+    def _compute_severity(status, cpu_value, memory_value, disk_value, open_ports_count):
+        reasons = []
+        severity_rank = 0
+        if status != "online":
+            severity_rank = max(severity_rank, 2)
+            reasons.append("Agent offline")
+        if cpu_value >= 90:
+            severity_rank = max(severity_rank, 2)
+            reasons.append(f"CPU high ({cpu_value:.1f}%)")
+        elif cpu_value >= 75:
+            severity_rank = max(severity_rank, 1)
+            reasons.append(f"CPU elevated ({cpu_value:.1f}%)")
+        if memory_value >= 92:
+            severity_rank = max(severity_rank, 2)
+            reasons.append(f"Memory high ({memory_value:.1f}%)")
+        elif memory_value >= 82:
+            severity_rank = max(severity_rank, 1)
+            reasons.append(f"Memory elevated ({memory_value:.1f}%)")
+        if disk_value >= 95:
+            severity_rank = max(severity_rank, 2)
+            reasons.append(f"Disk near full ({disk_value:.1f}%)")
+        elif disk_value >= 85:
+            severity_rank = max(severity_rank, 1)
+            reasons.append(f"Disk usage high ({disk_value:.1f}%)")
+        if open_ports_count >= 55:
+            severity_rank = max(severity_rank, 2)
+            reasons.append(f"Open ports unusually high ({open_ports_count})")
+        elif open_ports_count >= 35:
+            severity_rank = max(severity_rank, 1)
+            reasons.append(f"Open ports elevated ({open_ports_count})")
+
+        if severity_rank >= 2:
+            return "critical", reasons
+        if severity_rank == 1:
+            return "warning", reasons
+        return "healthy", ["Normal telemetry profile"]
+
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+
+        status = str(item.get("status", "") or "").strip().lower()
+        if status == "online":
+            online_count += 1
+        elif status == "offline":
+            offline_count += 1
+
+        cpu_value = _to_float(item.get("cpu_usage"), 0.0)
+        memory_value = _to_float(item.get("memory_percent"), 0.0)
+        disk_value = _max_disk_percent(item.get("disk_percent"))
+        open_ports_count = int(_to_float(item.get("open_ports_count"), 0))
+        severity, reasons = _compute_severity(status, cpu_value, memory_value, disk_value, open_ports_count)
+        if severity == "critical":
+            critical_count += 1
+        elif severity == "warning":
+            warning_count += 1
+        else:
+            healthy_count += 1
+
+        total_cpu += cpu_value
+        total_memory += memory_value
+        total_disk += disk_value
+        metric_rows += 1
+
+        action_url = f"/monitor/agent-monitoring/{quote(str(item.get('hostname', '') or '-'), safe='')}/"
+        rows.append({
+            "hostname": str(item.get("hostname", "") or "-"),
+            "ip": str(item.get("ip", "") or "-"),
+            "os": str(item.get("os", "") or "-"),
+            "status": status or "unknown",
+            "cpu_usage": cpu_value,
+            "memory_percent": memory_value,
+            "disk_percent": disk_value,
+            "open_ports_count": open_ports_count,
+            "severity": severity,
+            "severity_reason": "; ".join(reasons[:3]),
+            "action_url": action_url,
+        })
+        os_key = _normalize_os_label(item.get("os", ""))
+        os_counts[os_key] = int(os_counts.get(os_key, 0)) + 1
+
+    rows.sort(
+        key=lambda r: (
+            0 if r["severity"] == "critical" else 1 if r["severity"] == "warning" else 2,
+            0 if r["status"] != "online" else 1,
+            -float(r.get("cpu_usage", 0.0)),
+            -float(r.get("memory_percent", 0.0)),
+        )
+    )
+
+    alerts = []
+    for row in rows:
+        if row["severity"] == "healthy":
+            continue
+        alerts.append(
+            {
+                "severity": row["severity"],
+                "hostname": row["hostname"],
+                "status": row["status"],
+                "message": row["severity_reason"],
+                "action_url": row["action_url"],
+            }
+        )
+    alerts_all = alerts
+    alerts = alerts[:12]
+    critical_alerts = [a for a in alerts_all if a.get("severity") == "critical"]
+    warning_alerts = [a for a in alerts_all if a.get("severity") == "warning"]
+
+    patch_alerts = []
+    critical_candidates = [r for r in rows if r.get("severity") == "critical"][:8]
+    headers = {"Authorization": f"Bearer {token}"}
+    for row in critical_candidates:
+        host = str(row.get("hostname") or "").strip()
+        if not host or host == "-":
+            continue
+        detail_url = f"{api_base_url}/api/agents/{quote(host, safe='')}"
+        try:
+            detail_resp = requests.get(detail_url, headers=headers, timeout=min(timeout_sec, 12), verify=verify_arg)
+            if detail_resp.status_code >= 400:
+                continue
+            detail_payload = detail_resp.json()
+        except Exception:
+            continue
+        if not isinstance(detail_payload, dict):
+            continue
+        hardening_checks = detail_payload.get("hardening_checks")
+        if not isinstance(hardening_checks, dict):
+            continue
+
+        failed_checks = []
+        for key, value in hardening_checks.items():
+            if isinstance(value, dict):
+                status_value = str(value.get("status", "")).strip().upper()
+                if status_value == "FAIL":
+                    failed_checks.append(key)
+                continue
+            if str(value).strip().upper() == "FAIL":
+                failed_checks.append(key)
+
+        if not failed_checks:
+            continue
+
+        patch_alerts.append(
+            {
+                "hostname": host,
+                "status": row.get("status", "unknown"),
+                "failed_checks": ", ".join(failed_checks[:6]),
+                "failed_count": len(failed_checks),
+                "action_url": row.get("action_url"),
+            }
+        )
+
+    avg_cpu = (total_cpu / metric_rows) if metric_rows else 0.0
+    avg_memory = (total_memory / metric_rows) if metric_rows else 0.0
+    avg_disk = (total_disk / metric_rows) if metric_rows else 0.0
+    status_chart = {
+        "online": online_count,
+        "offline": offline_count,
+        "unknown": max(len(rows) - online_count - offline_count, 0),
+    }
+    severity_chart = {
+        "critical": critical_count,
+        "warning": warning_count,
+        "healthy": healthy_count,
+    }
+    os_distribution = sorted(
+        [{"name": k, "count": int(v)} for k, v in os_counts.items()],
+        key=lambda x: (-x["count"], x["name"].lower()),
+    )
+
+    context.update(
+        {
+            "agents": rows,
+            "online_count": online_count,
+            "offline_count": offline_count,
+            "total_count": len(rows),
+            "critical_count": critical_count,
+            "warning_count": warning_count,
+            "healthy_count": healthy_count,
+            "avg_cpu": avg_cpu,
+            "avg_memory": avg_memory,
+            "avg_disk": avg_disk,
+            "alerts": alerts,
+            "alerts_all": alerts_all,
+            "critical_alerts": critical_alerts,
+            "warning_alerts": warning_alerts,
+            "patch_alerts": patch_alerts,
+            "top_risk_agents": rows[:5],
+            "status_chart": status_chart,
+            "severity_chart": severity_chart,
+            "os_distribution": os_distribution,
+            "last_refresh": timezone.now(),
+        }
+    )
+    return render(request, "agent_monitoring.html", context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def agent_monitoring_detail(request, hostname):
+    from urllib.parse import quote
+
+    api_base_url = str(
+        getattr(settings, "ACTINSIGHTS_API_BASE_URL", "")
+        or os.getenv("ACTINSIGHTS_API_BASE_URL", "https://assetapi.actinsights.in:8443")
+    ).rstrip("/")
+    username = str(
+        getattr(settings, "ACTINSIGHTS_API_USERNAME", "")
+        or os.getenv("ACTINSIGHTS_API_USERNAME", "")
+    ).strip()
+    password = str(
+        getattr(settings, "ACTINSIGHTS_API_PASSWORD", "")
+        or os.getenv("ACTINSIGHTS_API_PASSWORD", "")
+    ).strip()
+    timeout_sec = max(
+        int(
+            getattr(settings, "ACTINSIGHTS_API_TIMEOUT_SEC", 0)
+            or os.getenv("ACTINSIGHTS_API_TIMEOUT_SEC", "20")
+        ),
+        5,
+    )
+    verify_ssl_setting = (
+        getattr(settings, "ACTINSIGHTS_API_VERIFY_SSL", None)
+        if getattr(settings, "ACTINSIGHTS_API_VERIFY_SSL", None) is not None
+        else os.getenv("ACTINSIGHTS_API_VERIFY_SSL", "1")
+    )
+    ca_bundle_path = str(
+        getattr(settings, "ACTINSIGHTS_API_CA_BUNDLE", "")
+        or os.getenv("ACTINSIGHTS_API_CA_BUNDLE", "")
+    ).strip()
+    if isinstance(verify_ssl_setting, bool):
+        verify_ssl = verify_ssl_setting
+    else:
+        verify_ssl = str(verify_ssl_setting).strip().lower() in {"1", "true", "yes", "on"}
+    verify_arg = ca_bundle_path if ca_bundle_path else verify_ssl
+
+    context = {
+        "error": "",
+        "api_base_url": api_base_url,
+        "hostname": hostname,
+        "agent": {},
+        "history_rows": [],
+        "history_hours": 1,
+        "inventory": {},
+        "inventory_error": "",
+    }
+
+    if not username or not password:
+        context["error"] = (
+            "Missing external API credentials. Set ACTINSIGHTS_API_USERNAME and ACTINSIGHTS_API_PASSWORD."
+        )
+        return render(request, "agent_monitoring_detail.html", context)
+
+    try:
+        import requests
+    except Exception as ex:
+        context["error"] = f"'requests' dependency is unavailable: {ex}"
+        return render(request, "agent_monitoring_detail.html", context)
+
+    if verify_arg is False:
+        try:
+            import urllib3
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        except Exception:
+            pass
+
+    login_url = f"{api_base_url}/api/auth/login"
+    encoded_host = quote(str(hostname), safe="")
+    detail_url = f"{api_base_url}/api/agents/{encoded_host}"
+    history_url = f"{api_base_url}/api/metrics/agents/{encoded_host}/history?hours=1"
+    inventory_url = f"{api_base_url}/device-inventory/{encoded_host}"
+
+    try:
+        login_resp = requests.post(
+            login_url,
+            data={"username": username, "password": password},
+            timeout=timeout_sec,
+            verify=verify_arg,
+        )
+    except Exception as ex:
+        context["error"] = f"Failed to reach login API: {ex}"
+        return render(request, "agent_monitoring_detail.html", context)
+
+    if login_resp.status_code >= 400:
+        body = (login_resp.text or "").strip()
+        if len(body) > 300:
+            body = body[:300] + "..."
+        context["error"] = f"Login failed ({login_resp.status_code}): {body}"
+        return render(request, "agent_monitoring_detail.html", context)
+
+    token = ""
+    try:
+        login_json = login_resp.json()
+        if isinstance(login_json, dict):
+            token = str(login_json.get("access_token") or "").strip()
+    except Exception:
+        token = ""
+    if not token:
+        context["error"] = "Login succeeded but no access token was returned."
+        return render(request, "agent_monitoring_detail.html", context)
+
+    headers = {"Authorization": f"Bearer {token}"}
+    try:
+        detail_resp = requests.get(detail_url, headers=headers, timeout=timeout_sec, verify=verify_arg)
+    except Exception as ex:
+        context["error"] = f"Failed to fetch hostname details: {ex}"
+        return render(request, "agent_monitoring_detail.html", context)
+    if detail_resp.status_code >= 400:
+        body = (detail_resp.text or "").strip()
+        if len(body) > 300:
+            body = body[:300] + "..."
+        context["error"] = f"Hostname details API failed ({detail_resp.status_code}): {body}"
+        return render(request, "agent_monitoring_detail.html", context)
+
+    try:
+        detail_payload = detail_resp.json()
+    except Exception as ex:
+        context["error"] = f"Hostname details API returned invalid JSON: {ex}"
+        return render(request, "agent_monitoring_detail.html", context)
+
+    try:
+        history_resp = requests.get(history_url, headers=headers, timeout=timeout_sec, verify=verify_arg)
+    except Exception as ex:
+        context["error"] = f"Failed to fetch hostname history: {ex}"
+        return render(request, "agent_monitoring_detail.html", context)
+    if history_resp.status_code >= 400:
+        body = (history_resp.text or "").strip()
+        if len(body) > 300:
+            body = body[:300] + "..."
+        context["error"] = f"Hostname history API failed ({history_resp.status_code}): {body}"
+        return render(request, "agent_monitoring_detail.html", context)
+
+    try:
+        history_payload = history_resp.json()
+    except Exception as ex:
+        context["error"] = f"Hostname history API returned invalid JSON: {ex}"
+        return render(request, "agent_monitoring_detail.html", context)
+
+    inventory_payload = {}
+    try:
+        inventory_resp = requests.get(
+            inventory_url,
+            headers={"accept": "application/json"},
+            timeout=timeout_sec,
+            verify=verify_arg,
+        )
+        if inventory_resp.status_code < 400:
+            try:
+                parsed_inventory = inventory_resp.json()
+                if isinstance(parsed_inventory, dict):
+                    inventory_payload = parsed_inventory
+            except Exception:
+                context["inventory_error"] = "Device inventory returned non-JSON response."
+        else:
+            body = (inventory_resp.text or "").strip()
+            if len(body) > 220:
+                body = body[:220] + "..."
+            context["inventory_error"] = (
+                f"Device inventory API failed ({inventory_resp.status_code})"
+                + (f": {body}" if body else "")
+            )
+    except Exception as ex:
+        context["inventory_error"] = f"Failed to fetch device inventory: {ex}"
+
+    if not isinstance(detail_payload, dict):
+        detail_payload = {}
+    if not isinstance(history_payload, list):
+        history_payload = []
+
+    hardening_checks = detail_payload.get("hardening_checks")
+    if not isinstance(hardening_checks, dict):
+        hardening_checks = {}
+
+    def _disk_to_text(value):
+        if isinstance(value, dict):
+            parts = []
+            for k, v in value.items():
+                try:
+                    parts.append(f"{k}: {float(v):.2f}%")
+                except Exception:
+                    parts.append(f"{k}: {v}")
+            return ", ".join(parts)
+        return value
+
+    merged_hostname = inventory_payload.get("hostname") or detail_payload.get("hostname", hostname)
+    merged_ip = inventory_payload.get("ip") or detail_payload.get("ip", "-")
+    merged_os = inventory_payload.get("os") or detail_payload.get("os", "-")
+    merged_status = str(
+        inventory_payload.get("status")
+        or detail_payload.get("status", "unknown")
+        or "unknown"
+    ).lower()
+    merged_cpu = inventory_payload.get("cpu", detail_payload.get("cpu", "-"))
+    merged_memory = inventory_payload.get("memory", detail_payload.get("memory", "-"))
+    merged_disk = inventory_payload.get("disk", detail_payload.get("disk", "-"))
+    merged_open_ports = inventory_payload.get("open_ports")
+    if not isinstance(merged_open_ports, list):
+        merged_open_ports = detail_payload.get("open_ports")
+    if not isinstance(merged_open_ports, list):
+        merged_open_ports = []
+
+    hardening_checks = inventory_payload.get("hardening_checks") or hardening_checks
+    if not isinstance(hardening_checks, dict):
+        hardening_checks = {}
+
+    context["agent"] = {
+        "hostname": merged_hostname,
+        "ip": merged_ip,
+        "timestamp": inventory_payload.get("timestamp", detail_payload.get("timestamp", "-")),
+        "cpu": merged_cpu,
+        "memory": merged_memory,
+        "disk": _disk_to_text(merged_disk),
+        "os": merged_os,
+        "status": merged_status,
+        "agent_version": inventory_payload.get("agent_version", detail_payload.get("agent_version", "-")),
+        "last_seen": inventory_payload.get("last_seen", detail_payload.get("last_seen", "-")),
+        "open_ports": merged_open_ports,
+        "hardening_checks": hardening_checks,
+    }
+
+    mac_addresses = inventory_payload.get("mac_addresses")
+    if not isinstance(mac_addresses, list):
+        mac_addresses = inventory_payload.get("MAC Addresses")
+    if not isinstance(mac_addresses, list):
+        mac_addresses = []
+
+    installed_software = inventory_payload.get("Installed Software")
+    if not isinstance(installed_software, list):
+        installed_software = []
+
+    context["inventory"] = {
+        "manufacturer": inventory_payload.get("Manufacturer", "-"),
+        "model": inventory_payload.get("Model", "-"),
+        "serial_number": inventory_payload.get("Serial Number", "-"),
+        "processor": inventory_payload.get("Processor", "-"),
+        "device_type": inventory_payload.get("Device Type", "-"),
+        "total_ram_gb": inventory_payload.get("total_ram_gb", "-"),
+        "free_ram_mb": inventory_payload.get("free_ram_mb", "-"),
+        "ram_modules_count": inventory_payload.get("ram_modules_count", "-"),
+        "current_user": inventory_payload.get("current_user", "-"),
+        "logged_user": inventory_payload.get("logged_user", "-"),
+        "primary_mac": inventory_payload.get("primary_mac", "-"),
+        "mac_addresses": mac_addresses,
+        "latest_patch_installed": inventory_payload.get("Latest Patch Installed", "-"),
+        "patch_installed_on": (
+            inventory_payload.get("Patch Installed On", {}).get("DateTime", "-")
+            if isinstance(inventory_payload.get("Patch Installed On"), dict)
+            else inventory_payload.get("Patch Installed On", "-")
+        ),
+        "installed_software_count": inventory_payload.get("Installed Software Count", len(installed_software)),
+        "installed_software": installed_software,
+    }
+
+    def _as_float(value):
+        try:
+            return float(value)
+        except Exception:
+            return 0.0
+
+    cpu_num = _as_float(merged_cpu)
+    memory_num = _as_float(merged_memory)
+    if isinstance(merged_disk, dict):
+        disk_num = max([_as_float(v) for v in merged_disk.values()] or [0.0])
+    else:
+        disk_num = _as_float(merged_disk)
+    open_ports_count = len(merged_open_ports)
+
+    failed_checks = []
+    for key, value in hardening_checks.items():
+        if isinstance(value, dict):
+            if str(value.get("status", "")).strip().upper() == "FAIL":
+                failed_checks.append(key)
+            continue
+        if str(value).strip().upper() == "FAIL":
+            failed_checks.append(key)
+
+    risk_points = 0
+    if merged_status != "online":
+        risk_points += 2
+    if cpu_num >= 90:
+        risk_points += 2
+    elif cpu_num >= 75:
+        risk_points += 1
+    if memory_num >= 90:
+        risk_points += 2
+    elif memory_num >= 80:
+        risk_points += 1
+    if disk_num >= 95:
+        risk_points += 2
+    elif disk_num >= 85:
+        risk_points += 1
+    if open_ports_count >= 55:
+        risk_points += 2
+    elif open_ports_count >= 35:
+        risk_points += 1
+    if len(failed_checks) >= 3:
+        risk_points += 2
+    elif len(failed_checks) > 0:
+        risk_points += 1
+
+    if risk_points >= 6:
+        risk_level = "critical"
+    elif risk_points >= 3:
+        risk_level = "warning"
+    else:
+        risk_level = "healthy"
+
+    context["risk"] = {
+        "level": risk_level,
+        "score": risk_points,
+        "failed_hardening_checks": len(failed_checks),
+        "failed_hardening_list": failed_checks,
+        "open_ports_count": open_ports_count,
+    }
+    hardening_rows = []
+    for key, value in hardening_checks.items():
+        if isinstance(value, dict):
+            status_value = str(value.get("status", "")).strip().upper()
+            result = ", ".join([f"{k}: {v}" for k, v in value.items()])
+            severity = "critical" if status_value == "FAIL" else "healthy"
+        else:
+            raw = str(value)
+            status_value = raw.strip().upper()
+            result = raw
+            severity = "critical" if status_value == "FAIL" else "healthy" if status_value == "PASS" else "warning"
+        hardening_rows.append(
+            {"name": key, "result": result, "severity": severity}
+        )
+    context["hardening_rows"] = hardening_rows
+
+    rows = []
+    for row in history_payload:
+        if not isinstance(row, dict):
+            continue
+        rows.append(
+            {
+                "timestamp": row.get("timestamp", "-"),
+                "cpu": row.get("cpu", "-"),
+                "memory": row.get("memory", "-"),
+                "disk": row.get("disk", "-"),
+                "open_ports_count": row.get("open_ports_count", "-"),
+                "status": str(row.get("status", "unknown") or "unknown").lower(),
+            }
+        )
+    context["history_rows"] = rows
+
+    return render(request, "agent_monitoring_detail.html", context)
 
 
 @login_required(login_url='login')

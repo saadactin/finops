@@ -10,12 +10,14 @@ from .views import (
     azure_cloud_register, azure_cloud_inventory, azure_cloud_cost_dashboard,
     oracle_cloud_register, oracle_cloud_inventory, cloud_provider_placeholder, oracle_cloud_cost_dashboard,
     aws_cloud_register, aws_cloud_inventory, aws_cloud_cost_dashboard, infra_target_register, infra_instance_detail,
-    infra_instances_overview, infra_toggle_monitoring, user_management
+    infra_instances_overview, infra_toggle_monitoring, user_management, agent_monitoring, agent_monitoring_detail
 )
 
 urlpatterns = [
     path('', login_view, name='login'),
     path('dashboard/', dashboard, name='dashboard'),
+    path('agent-monitoring/', agent_monitoring, name='agent_monitoring'),
+    path('agent-monitoring/<str:hostname>/', agent_monitoring_detail, name='agent_monitoring_detail'),
     path('user-management/', user_management, name='user_management'),
     path('sqlserver/dashboard/', sqlserver_dashboard, name='sqlserver_dashboard'),
     path('sqlserver/agent/<str:agent_name>/', sqlserver_agent_detail, name='sqlserver_agent_detail'),

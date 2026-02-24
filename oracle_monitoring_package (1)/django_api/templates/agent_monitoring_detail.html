@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Host Details</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=IBM+Plex+Mono:wght@500&display=swap');
+        :root {
+            --bg: #edf4fb;
+            --panel: #ffffff;
+            --text: #13263c;
+            --muted: #5d748d;
+            --line: #d6e3f0;
+            --brand: #0d4b74;
+            --brand-2: #118376;
+            --ok: #0f9a5d;
+            --warn: #b07a15;
+            --bad: #cc3c33;
+            --shadow: 0 12px 26px rgba(20, 44, 74, 0.1);
+            --radius: 14px;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            font-family: 'Manrope', sans-serif;
+            color: var(--text);
+            line-height: 1.45;
+            background:
+                radial-gradient(circle at 8% 8%, #d5e8fa 0, transparent 32%),
+                radial-gradient(circle at 92% 16%, #d7f2ec 0, transparent 30%),
+                var(--bg);
+        }
+        .header {
+            background: linear-gradient(122deg, var(--brand), var(--brand-2));
+            color: #fff;
+            padding: 18px 26px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+            box-shadow: var(--shadow);
+        }
+        .header h1 {
+            margin: 0;
+            font-size: 24px;
+            letter-spacing: 0.2px;
+        }
+        .header .actions {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .header a {
+            color: #fff;
+            text-decoration: none;
+            font-weight: 700;
+            border: 1px solid rgba(255,255,255,.45);
+            border-radius: 9px;
+            padding: 8px 11px;
+        }
+        .container {
+            max-width: 1580px;
+            margin: 16px auto 24px;
+            padding: 0 14px;
+        }
+        .error, .warn {
+            border-radius: 10px;
+            padding: 10px 12px;
+            font-size: 12px;
+            margin-bottom: 10px;
+        }
+        .error {
+            border: 1px solid #fecaca;
+            background: #fff1f2;
+            color: #991b1b;
+        }
+        .warn {
+            border: 1px solid #fde68a;
+            background: #fffbeb;
+            color: #92400e;
+        }
+        .overview {
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: var(--radius);
+            box-shadow: var(--shadow);
+            margin-bottom: 12px;
+            overflow: hidden;
+        }
+        .overview-top {
+            padding: 12px 14px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            border-bottom: 1px solid var(--line);
+            flex-wrap: wrap;
+        }
+        .host-line {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+            font-size: 13px;
+        }
+        .host-name {
+            font-size: 20px;
+            font-weight: 800;
+            color: var(--brand);
+        }
+        .mono {
+            font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        }
+        .pill {
+            display: inline-flex;
+            align-items: center;
+            border-radius: 999px;
+            padding: 4px 10px;
+            font-size: 10px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: .4px;
+            border: 1px solid transparent;
+        }
+        .pill.critical { background: #fee2e2; color: #8f1d18; border-color: #fecaca; }
+        .pill.warning { background: #fef3c7; color: #7a4a08; border-color: #fde68a; }
+        .pill.healthy { background: #d1fae5; color: #065f46; border-color: #a7f3d0; }
+        .overview-cards {
+            padding: 12px;
+            display: grid;
+            grid-template-columns: repeat(6, minmax(0, 1fr));
+            gap: 10px;
+        }
+        .kpi {
+            border: 1px solid var(--line);
+            border-radius: 11px;
+            padding: 10px;
+            background: #f8fbff;
+            min-height: 84px;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+        }
+        .kpi .k {
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: .35px;
+            color: var(--muted);
+        }
+        .kpi .v {
+            margin-top: 6px;
+            font-size: 24px;
+            font-weight: 800;
+            line-height: 1;
+        }
+        .v.ok { color: var(--ok); }
+        .v.warn { color: var(--warn); }
+        .v.bad { color: var(--bad); }
+
+        .layout {
+            display: grid;
+            grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+            gap: 12px;
+            align-items: start;
+        }
+        .stack {
+            display: grid;
+            gap: 12px;
+            align-content: start;
+        }
+        .card {
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: var(--radius);
+            box-shadow: var(--shadow);
+            overflow: hidden;
+        }
+        .card-title {
+            margin: 0;
+            padding: 11px 13px;
+            border-bottom: 1px solid var(--line);
+            font-size: 15px;
+            color: var(--brand);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+        }
+        .tiny {
+            color: var(--muted);
+            font-size: 11px;
+            font-weight: 600;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        th, td {
+            padding: 10px;
+            border-bottom: 1px solid var(--line);
+            font-size: 12px;
+            text-align: left;
+            vertical-align: top;
+        }
+        th {
+            background: #eef5fc;
+            color: var(--muted);
+            text-transform: uppercase;
+            letter-spacing: .35px;
+            font-size: 11px;
+        }
+        .kv th { width: 220px; }
+        .row-critical { border-left: 3px solid var(--bad); }
+        .soft-wrap {
+            padding: 10px;
+            border-bottom: 1px solid var(--line);
+        }
+        .soft-wrap input {
+            width: 100%;
+            padding: 9px 10px;
+            border: 1px solid var(--line);
+            border-radius: 9px;
+            font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 12px;
+        }
+        .software-list {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+            max-height: 390px;
+            overflow: auto;
+        }
+        .software-list li {
+            padding: 8px 10px;
+            border-bottom: 1px solid var(--line);
+            font-size: 12px;
+        }
+        .grid-mini {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 10px;
+            padding: 12px;
+        }
+        .mini {
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            background: #f8fbff;
+            padding: 10px;
+        }
+        .mini .k {
+            color: var(--muted);
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: .35px;
+        }
+        .mini .v {
+            margin-top: 5px;
+            font-size: 14px;
+            font-weight: 700;
+            word-break: break-word;
+        }
+        @media (max-width: 1320px) {
+            .overview-cards {
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+            }
+        }
+        @media (max-width: 1080px) {
+            .layout { grid-template-columns: 1fr; }
+        }
+        @media (max-width: 860px) {
+            .overview-cards {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+            .grid-mini {
+                grid-template-columns: 1fr;
+            }
+        }
+        @media (max-width: 640px) {
+            .header { padding: 14px 14px; }
+            .header h1 { font-size: 20px; }
+            .container { padding: 0 10px; }
+            .overview-cards {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>Host Details</h1>
+        <div class="actions">
+            <a href="/monitor/agent-monitoring/">Back</a>
+            <a href="/monitor/agent-monitoring/{{ hostname|urlencode }}/">Refresh</a>
+        </div>
+    </div>
+
+    <div class="container">
+        {% if error %}
+        <div class="error">{{ error }}</div>
+        {% endif %}
+        {% if inventory_error %}
+        <div class="warn">{{ inventory_error }}</div>
+        {% endif %}
+
+        <section class="overview">
+            <div class="overview-top">
+                <div class="host-line">
+                    <span class="host-name">{{ agent.hostname }}</span>
+                    <span class="mono">{{ agent.ip }}</span>
+                    <span>{{ agent.os }}</span>
+                </div>
+                <div>
+                    <span class="pill {{ risk.level }}">{{ risk.level|title }}</span>
+                </div>
+            </div>
+            <div class="overview-cards">
+                <div class="kpi">
+                    <div class="k">Risk Score</div>
+                    <div class="v {% if risk.level == 'critical' %}bad{% elif risk.level == 'warning' %}warn{% else %}ok{% endif %}">{{ risk.score }}</div>
+                </div>
+                <div class="kpi">
+                    <div class="k">Status</div>
+                    <div class="v {% if agent.status == 'offline' %}bad{% elif agent.status == 'online' %}ok{% else %}warn{% endif %}">{{ agent.status|title }}</div>
+                </div>
+                <div class="kpi">
+                    <div class="k">CPU</div>
+                    <div class="v {% if agent.cpu|default:0 > 90 %}bad{% elif agent.cpu|default:0 > 75 %}warn{% else %}ok{% endif %}">{{ agent.cpu }}</div>
+                </div>
+                <div class="kpi">
+                    <div class="k">Memory</div>
+                    <div class="v {% if agent.memory|default:0 > 90 %}bad{% elif agent.memory|default:0 > 80 %}warn{% else %}ok{% endif %}">{{ agent.memory }}</div>
+                </div>
+                <div class="kpi">
+                    <div class="k">Open Ports</div>
+                    <div class="v {% if risk.open_ports_count >= 55 %}bad{% elif risk.open_ports_count >= 35 %}warn{% else %}ok{% endif %}">{{ risk.open_ports_count }}</div>
+                </div>
+                <div class="kpi">
+                    <div class="k">Failed Hardening</div>
+                    <div class="v {% if risk.failed_hardening_checks > 0 %}bad{% else %}ok{% endif %}">{{ risk.failed_hardening_checks }}</div>
+                </div>
+            </div>
+        </section>
+
+        <section class="layout">
+            <div class="stack">
+                <article class="card">
+                    <h2 class="card-title">Live Snapshot <span class="tiny">{{ agent.last_seen }}</span></h2>
+                    <table class="kv">
+                        <tbody>
+                            <tr><th>Hostname</th><td>{{ agent.hostname }}</td></tr>
+                            <tr><th>IP</th><td class="mono">{{ agent.ip }}</td></tr>
+                            <tr><th>OS</th><td>{{ agent.os }}</td></tr>
+                            <tr><th>Status</th><td><span class="pill {% if agent.status == 'offline' %}critical{% elif agent.status == 'online' %}healthy{% else %}warning{% endif %}">{{ agent.status|title }}</span></td></tr>
+                            <tr><th>CPU</th><td>{{ agent.cpu }}</td></tr>
+                            <tr><th>Memory</th><td>{{ agent.memory }}</td></tr>
+                            <tr><th>Disk</th><td>{{ agent.disk }}</td></tr>
+                            <tr><th>Agent Version</th><td>{{ agent.agent_version }}</td></tr>
+                            <tr><th>Timestamp</th><td>{{ agent.timestamp }}</td></tr>
+                            <tr><th>Open Ports</th><td class="mono">{% if agent.open_ports %}{{ agent.open_ports|join:", " }}{% else %}-{% endif %}</td></tr>
+                        </tbody>
+                    </table>
+                </article>
+
+                <article class="card">
+                    <h2 class="card-title">Hardening Checks</h2>
+                    <table>
+                        <thead>
+                            <tr><th>Check</th><th>Result</th></tr>
+                        </thead>
+                        <tbody>
+                            {% for row in hardening_rows %}
+                            <tr class="{% if row.severity == 'critical' %}row-critical{% endif %}">
+                                <td>{{ row.name }}</td>
+                                <td class="mono"><span class="pill {{ row.severity }}">{{ row.severity|title }}</span> {{ row.result }}</td>
+                            </tr>
+                            {% empty %}
+                            <tr><td colspan="2">No hardening checks returned.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </article>
+
+                <article class="card">
+                    <h2 class="card-title">Telemetry History <span class="tiny">Last 1 Hour</span></h2>
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Timestamp</th>
+                                <th>CPU</th>
+                                <th>Memory</th>
+                                <th>Disk</th>
+                                <th>Ports</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in history_rows %}
+                            <tr>
+                                <td>{{ row.timestamp }}</td>
+                                <td>{{ row.cpu }}</td>
+                                <td>{{ row.memory }}</td>
+                                <td>{{ row.disk }}</td>
+                                <td>{{ row.open_ports_count }}</td>
+                                <td><span class="pill {% if row.status == 'offline' %}critical{% elif row.status == 'online' %}healthy{% else %}warning{% endif %}">{{ row.status|title }}</span></td>
+                            </tr>
+                            {% empty %}
+                            <tr><td colspan="6">No history data for last 1 hour.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </article>
+            </div>
+
+            <div class="stack">
+                <article class="card">
+                    <h2 class="card-title">Device Profile</h2>
+                    <div class="grid-mini">
+                        <div class="mini"><div class="k">Manufacturer</div><div class="v">{{ inventory.manufacturer }}</div></div>
+                        <div class="mini"><div class="k">Model</div><div class="v">{{ inventory.model }}</div></div>
+                        <div class="mini"><div class="k">Serial Number</div><div class="v mono">{{ inventory.serial_number }}</div></div>
+                        <div class="mini"><div class="k">Device Type</div><div class="v">{{ inventory.device_type }}</div></div>
+                        <div class="mini"><div class="k">Processor</div><div class="v">{{ inventory.processor }}</div></div>
+                        <div class="mini"><div class="k">Installed Software</div><div class="v">{{ inventory.installed_software_count }}</div></div>
+                    </div>
+                </article>
+
+                <article class="card">
+                    <h2 class="card-title">Patch & Memory</h2>
+                    <div class="grid-mini">
+                        <div class="mini"><div class="k">Latest Patch</div><div class="v mono">{{ inventory.latest_patch_installed }}</div></div>
+                        <div class="mini"><div class="k">Patch Installed On</div><div class="v">{{ inventory.patch_installed_on }}</div></div>
+                        <div class="mini"><div class="k">Total RAM (GB)</div><div class="v">{{ inventory.total_ram_gb }}</div></div>
+                        <div class="mini"><div class="k">Free RAM (MB)</div><div class="v">{{ inventory.free_ram_mb }}</div></div>
+                        <div class="mini"><div class="k">RAM Modules</div><div class="v">{{ inventory.ram_modules_count }}</div></div>
+                    </div>
+                </article>
+
+                <article class="card">
+                    <h2 class="card-title">User & Network Identity</h2>
+                    <div class="grid-mini">
+                        <div class="mini"><div class="k">Current User</div><div class="v mono">{{ inventory.current_user }}</div></div>
+                        <div class="mini"><div class="k">Logged User</div><div class="v mono">{{ inventory.logged_user }}</div></div>
+                        <div class="mini"><div class="k">Primary MAC</div><div class="v mono">{{ inventory.primary_mac }}</div></div>
+                    </div>
+                    <table>
+                        <thead>
+                            <tr><th>Adapter</th><th>MAC Address</th></tr>
+                        </thead>
+                        <tbody>
+                            {% for m in inventory.mac_addresses %}
+                            <tr>
+                                <td>{{ m.adapter }}</td>
+                                <td class="mono">{{ m.mac_address }}</td>
+                            </tr>
+                            {% empty %}
+                            <tr><td colspan="2">No MAC adapter details available.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </article>
+
+                <article class="card">
+                    <h2 class="card-title">Installed Software</h2>
+                    <div class="soft-wrap">
+                        <input id="softwareSearch" type="text" placeholder="Filter software list">
+                    </div>
+                    <ul class="software-list" id="softwareList">
+                        {% for app in inventory.installed_software %}
+                        <li data-name="{{ app|lower }}">{{ app }}</li>
+                        {% empty %}
+                        <li>No installed software list available.</li>
+                        {% endfor %}
+                    </ul>
+                </article>
+            </div>
+        </section>
+    </div>
+
+    <script>
+        (function () {
+            const input = document.getElementById("softwareSearch");
+            const list = document.getElementById("softwareList");
+            if (!input || !list) return;
+            input.addEventListener("input", function () {
+                const q = (input.value || "").trim().toLowerCase();
+                const items = list.querySelectorAll("li[data-name]");
+                items.forEach((item) => {
+                    const name = item.getAttribute("data-name") || "";
+                    item.style.display = name.includes(q) ? "" : "none";
+                });
+            });
+        })();
+    </script>
+</body>
+</html>

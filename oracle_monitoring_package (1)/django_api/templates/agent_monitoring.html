@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Agent Monitoring</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=IBM+Plex+Mono:wght@500&display=swap');
+        :root {
+            --bg: #eef4fb;
+            --card: #ffffff;
+            --text: #102033;
+            --muted: #56708b;
+            --line: #d5e3f1;
+            --brand: #0f4a72;
+            --brand-2: #0f8a7f;
+            --ok: #109560;
+            --warn: #ba7f0f;
+            --bad: #cc3d33;
+            --unk: #64748b;
+            --shadow: 0 10px 24px rgba(16, 40, 66, 0.1);
+        }
+        body {
+            margin: 0;
+            font-family: 'Manrope', sans-serif;
+            line-height: 1.45;
+            color: var(--text);
+            background:
+                radial-gradient(circle at 7% 9%, #d8eaf9 0, transparent 36%),
+                radial-gradient(circle at 92% 14%, #d8f3ec 0, transparent 35%),
+                var(--bg);
+        }
+        .header {
+            background: linear-gradient(120deg, var(--brand), var(--brand-2));
+            color: #fff;
+            padding: 18px 28px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+            box-shadow: var(--shadow);
+        }
+        .header h1 { margin: 0; font-size: 24px; }
+        .header .links { display: flex; gap: 8px; flex-wrap: wrap; }
+        .header a {
+            color: #fff;
+            text-decoration: none;
+            font-weight: 700;
+            border: 1px solid rgba(255, 255, 255, 0.45);
+            padding: 8px 11px;
+            border-radius: 8px;
+        }
+        .container {
+            max-width: 1600px;
+            margin: 18px auto;
+            padding: 0 16px 24px;
+        }
+        .error {
+            margin-bottom: 12px;
+            border: 1px solid #fecaca;
+            background: #fff1f2;
+            color: #991b1b;
+            border-radius: 10px;
+            padding: 10px;
+            font-size: 12px;
+        }
+        .toolbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-bottom: 12px;
+        }
+        .quick-nav {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .quick-nav a {
+            text-decoration: none;
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--brand);
+            background: #e8f1fa;
+            border: 1px solid var(--line);
+            border-radius: 999px;
+            padding: 5px 10px;
+        }
+        .search-wrap input {
+            padding: 8px 10px;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            min-width: 260px;
+            font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 12px;
+            background: #fff;
+            color: var(--text);
+        }
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+            gap: 10px;
+            margin-bottom: 12px;
+        }
+        .stat {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            padding: 12px;
+            box-shadow: var(--shadow);
+        }
+        .k { font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: .35px; }
+        .v { margin-top: 7px; font-size: 28px; font-weight: 700; color: var(--brand); line-height: 1; }
+        .v.ok { color: var(--ok); }
+        .v.warn { color: var(--warn); }
+        .v.bad { color: var(--bad); }
+        .panel {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            box-shadow: var(--shadow);
+            overflow: auto;
+            margin-bottom: 12px;
+        }
+        .panel-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            padding: 11px 12px;
+            border-bottom: 1px solid var(--line);
+        }
+        .panel-head h2 { margin: 0; font-size: 16px; color: var(--brand); }
+        .panel-sub { font-size: 11px; color: var(--muted); }
+        .chart-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+            gap: 10px;
+            padding: 10px;
+        }
+        .chart-card {
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            background: #f8fbff;
+            padding: 10px;
+        }
+        .chart-title {
+            font-size: 12px;
+            font-weight: 700;
+            color: var(--brand);
+            margin-bottom: 8px;
+        }
+        .pie-wrap {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        .pie {
+            width: 120px;
+            height: 120px;
+            border-radius: 50%;
+            position: relative;
+            flex: 0 0 auto;
+        }
+        .pie::after {
+            content: "";
+            position: absolute;
+            inset: 24px;
+            border-radius: 50%;
+            background: #fff;
+            border: 1px solid var(--line);
+        }
+        .legend {
+            display: grid;
+            gap: 6px;
+            font-size: 12px;
+            color: var(--text);
+        }
+        .legend-item {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .dot {
+            width: 9px;
+            height: 9px;
+            border-radius: 50%;
+            display: inline-block;
+        }
+        .dot.ok { background: var(--ok); }
+        .dot.bad { background: var(--bad); }
+        .dot.warn { background: var(--warn); }
+        .dot.unk { background: var(--unk); }
+        .bar-list {
+            display: grid;
+            gap: 6px;
+        }
+        .bar-row {
+            display: grid;
+            grid-template-columns: 170px 1fr auto;
+            gap: 8px;
+            align-items: center;
+            font-size: 12px;
+        }
+        .bar-track {
+            height: 9px;
+            border-radius: 999px;
+            background: #e5eef8;
+            overflow: hidden;
+        }
+        .bar-fill {
+            height: 100%;
+            background: linear-gradient(120deg, var(--brand), var(--brand-2));
+        }
+        .alert-controls {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            padding: 10px 10px 0;
+        }
+        .alert-btn {
+            border: 1px solid var(--line);
+            background: #f4f8fd;
+            color: var(--brand);
+            font-size: 11px;
+            font-weight: 700;
+            border-radius: 999px;
+            padding: 5px 10px;
+            cursor: pointer;
+        }
+        .alert-btn.active {
+            background: var(--brand);
+            color: #fff;
+            border-color: var(--brand);
+        }
+        .alert-grid {
+            display: grid;
+            gap: 8px;
+            padding: 10px;
+        }
+        .alert-item {
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            padding: 9px 10px;
+            background: #f8fbff;
+            display: grid;
+            grid-template-columns: auto auto 1fr auto;
+            align-items: center;
+            gap: 8px;
+        }
+        .pill {
+            font-size: 10px;
+            font-weight: 700;
+            border-radius: 999px;
+            padding: 3px 8px;
+            border: 1px solid transparent;
+            text-transform: uppercase;
+            letter-spacing: .4px;
+        }
+        .pill.critical { color: #8f1d18; background: #fee2e2; border-color: #fecaca; }
+        .pill.warning { color: #7a4a08; background: #fef3c7; border-color: #fde68a; }
+        .hostname-link, .action-link {
+            text-decoration: none;
+            color: var(--brand);
+            font-weight: 700;
+        }
+        .hostname-link:hover, .action-link:hover { text-decoration: underline; }
+        table { width: 100%; border-collapse: collapse; min-width: 780px; }
+        th, td {
+            padding: 11px 10px;
+            border-bottom: 1px solid var(--line);
+            font-size: 12px;
+            text-align: left;
+            vertical-align: middle;
+        }
+        th {
+            background: #edf4fb;
+            color: var(--muted);
+            text-transform: uppercase;
+            letter-spacing: .4px;
+            font-size: 11px;
+        }
+        .status {
+            font-weight: 700;
+            text-transform: capitalize;
+        }
+        .status.online { color: var(--ok); }
+        .status.offline { color: var(--bad); }
+        .status.unknown { color: var(--warn); }
+        .small { color: var(--muted); font-size: 11px; }
+        .empty {
+            padding: 12px;
+            color: var(--muted);
+            font-size: 12px;
+        }
+        @media (max-width: 800px) {
+            .header { padding: 14px 16px; }
+            .header h1 { font-size: 20px; }
+            .container { padding: 0 10px 16px; }
+            .alert-item { grid-template-columns: 1fr; }
+            .search-wrap input { min-width: 180px; width: 100%; }
+            .pie-wrap { flex-direction: column; align-items: flex-start; }
+            .bar-row { grid-template-columns: 90px 1fr auto; }
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>ActMon - Agent Monitoring</h1>
+        <div class="links">
+            <a href="{% url 'dashboard' %}">Back to Dashboard</a>
+            <a href="{% url 'agent_monitoring' %}">Refresh</a>
+        </div>
+    </div>
+
+    <div class="container">
+        {% if error %}
+        <div class="error">{{ error }}</div>
+        {% endif %}
+
+        <div class="toolbar">
+            <div class="quick-nav">
+                <a href="#charts">Charts</a>
+                <a href="#alerts">Alert Tracker</a>
+                <a href="#patch-alerts">Patch Alerts</a>
+                <a href="#agent-table">Agent Table</a>
+            </div>
+            <div class="search-wrap">
+                <input id="agentSearch" type="text" placeholder="Search hostname, IP, OS, status">
+            </div>
+        </div>
+
+        <div class="stats">
+            <div class="stat"><div class="k">Total Agents</div><div class="v">{{ total_count|default:0 }}</div></div>
+            <div class="stat"><div class="k">Online</div><div class="v ok">{{ online_count|default:0 }}</div></div>
+            <div class="stat"><div class="k">Offline</div><div class="v bad">{{ offline_count|default:0 }}</div></div>
+            <div class="stat"><div class="k">Critical</div><div class="v bad">{{ critical_count|default:0 }}</div></div>
+            <div class="stat"><div class="k">Warning</div><div class="v warn">{{ warning_count|default:0 }}</div></div>
+            <div class="stat"><div class="k">Healthy</div><div class="v ok">{{ healthy_count|default:0 }}</div></div>
+            <div class="stat"><div class="k">Fleet Avg CPU</div><div class="v">{{ avg_cpu|floatformat:1 }}%</div></div>
+            <div class="stat"><div class="k">Fleet Avg Memory</div><div class="v">{{ avg_memory|floatformat:1 }}%</div></div>
+            <div class="stat"><div class="k">Fleet Avg Disk</div><div class="v">{{ avg_disk|floatformat:1 }}%</div></div>
+        </div>
+
+        {% if total_count > 0 %}
+            {% widthratio online_count total_count 360 as online_deg %}
+            {% widthratio offline_count total_count 360 as offline_deg %}
+            {% widthratio critical_count total_count 360 as critical_deg %}
+            {% widthratio warning_count total_count 360 as warning_deg %}
+            {% widthratio healthy_count total_count 360 as healthy_deg %}
+        {% else %}
+            {% widthratio 0 1 360 as online_deg %}
+            {% widthratio 0 1 360 as offline_deg %}
+            {% widthratio 0 1 360 as critical_deg %}
+            {% widthratio 0 1 360 as warning_deg %}
+            {% widthratio 0 1 360 as healthy_deg %}
+        {% endif %}
+
+        <div id="charts" class="panel">
+            <div class="panel-head">
+                <h2>Fleet Charts</h2>
+                <div class="panel-sub">Visual tracking for status, severity and OS concentration</div>
+            </div>
+            <div class="chart-grid">
+                <div class="chart-card">
+                    <div class="chart-title">Agent Status Mix</div>
+                    <div class="pie-wrap">
+                        <div class="pie" style="background: conic-gradient(var(--ok) 0deg {{ online_deg }}deg, var(--bad) {{ online_deg }}deg {{ online_deg|add:offline_deg }}deg, var(--unk) {{ online_deg|add:offline_deg }}deg 360deg);"></div>
+                        <div class="legend">
+                            <div class="legend-item"><span class="dot ok"></span>Online: {{ online_count }}</div>
+                            <div class="legend-item"><span class="dot bad"></span>Offline: {{ offline_count }}</div>
+                            <div class="legend-item"><span class="dot unk"></span>Unknown: {{ status_chart.unknown }}</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="chart-card">
+                    <div class="chart-title">Severity Split</div>
+                    <div class="pie-wrap">
+                        <div class="pie" style="background: conic-gradient(var(--bad) 0deg {{ critical_deg }}deg, var(--warn) {{ critical_deg }}deg {{ critical_deg|add:warning_deg }}deg, var(--ok) {{ critical_deg|add:warning_deg }}deg 360deg);"></div>
+                        <div class="legend">
+                            <div class="legend-item"><span class="dot bad"></span>Critical: {{ critical_count }}</div>
+                            <div class="legend-item"><span class="dot warn"></span>Warning: {{ warning_count }}</div>
+                            <div class="legend-item"><span class="dot ok"></span>Healthy: {{ healthy_count }}</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="chart-card">
+                    <div class="chart-title">OS Distribution</div>
+                    <div class="bar-list">
+                        {% for os_row in os_distribution|slice:":6" %}
+                            {% widthratio os_row.count total_count 100 as os_pct %}
+                            <div class="bar-row">
+                                <div title="{{ os_row.name }}">{{ os_row.name }}</div>
+                                <div class="bar-track"><div class="bar-fill" style="width: {{ os_pct }}%;"></div></div>
+                                <div>{{ os_row.count }}</div>
+                            </div>
+                        {% empty %}
+                            <div class="small">No OS distribution data.</div>
+                        {% endfor %}
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div id="alerts" class="panel">
+            <div class="panel-head">
+                <h2>Alert Tracker</h2>
+                <div class="panel-sub">Source: {{ api_base_url }}/api/metrics/agents/live | Refreshed: {{ last_refresh }}</div>
+            </div>
+            <div class="alert-controls">
+                <button type="button" class="alert-btn active" data-filter="all">All ({{ alerts_all|length }})</button>
+                <button type="button" class="alert-btn" data-filter="critical">Critical ({{ critical_alerts|length }})</button>
+                <button type="button" class="alert-btn" data-filter="warning">Warning ({{ warning_alerts|length }})</button>
+            </div>
+            {% if alerts_all %}
+            <div class="alert-grid" id="alertGrid">
+                {% for alert in alerts_all %}
+                <div class="alert-item" data-alert-severity="{{ alert.severity }}">
+                    <span class="pill {{ alert.severity }}">{{ alert.severity }}</span>
+                    <a class="hostname-link" href="{{ alert.action_url }}">{{ alert.hostname }}</a>
+                    <span>{{ alert.message }}</span>
+                    <a class="action-link" href="{{ alert.action_url }}">Open</a>
+                </div>
+                {% endfor %}
+            </div>
+            {% else %}
+            <div class="empty">No critical or warning alerts from live telemetry.</div>
+            {% endif %}
+        </div>
+
+        <div id="patch-alerts" class="panel">
+            <div class="panel-head">
+                <h2>Patch & Hardening Alerts</h2>
+                <div class="panel-sub">Failed hardening checks from critical hosts</div>
+            </div>
+            {% if patch_alerts %}
+            <div class="alert-grid">
+                {% for alert in patch_alerts %}
+                <div class="alert-item">
+                    <span class="pill critical">Critical</span>
+                    <a class="hostname-link" href="{{ alert.action_url }}">{{ alert.hostname }}</a>
+                    <span>{{ alert.failed_count }} failed checks: {{ alert.failed_checks }}</span>
+                    <a class="action-link" href="{{ alert.action_url }}">Open</a>
+                </div>
+                {% endfor %}
+            </div>
+            {% else %}
+            <div class="empty">No failed hardening checks found for current critical candidates.</div>
+            {% endif %}
+        </div>
+
+        <div id="agent-table" class="panel">
+            <div class="panel-head">
+                <h2>Agent Inventory</h2>
+                <div class="panel-sub">Minimal table for fast drilldown</div>
+            </div>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Hostname</th>
+                        <th>IP</th>
+                        <th>OS</th>
+                        <th>Status</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody id="agentTableBody">
+                    {% for row in agents %}
+                    <tr data-search="{{ row.hostname|lower }} {{ row.ip|lower }} {{ row.os|lower }} {{ row.status|lower }}">
+                        <td>{{ row.hostname }}</td>
+                        <td>{{ row.ip }}</td>
+                        <td>{{ row.os }}</td>
+                        <td class="status {{ row.status|lower }}">{{ row.status|title }}</td>
+                        <td><a class="action-link" href="{{ row.action_url }}">Open</a></td>
+                    </tr>
+                    {% empty %}
+                    <tr>
+                        <td colspan="5" class="small">No agent data available.</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        (function () {
+            const input = document.getElementById("agentSearch");
+            const body = document.getElementById("agentTableBody");
+            if (input && body) {
+                input.addEventListener("input", function () {
+                    const q = (input.value || "").trim().toLowerCase();
+                    const rows = body.querySelectorAll("tr[data-search]");
+                    rows.forEach((row) => {
+                        const text = row.getAttribute("data-search") || "";
+                        row.style.display = text.includes(q) ? "" : "none";
+                    });
+                });
+            }
+
+            const alertButtons = document.querySelectorAll(".alert-btn");
+            const alertRows = document.querySelectorAll("#alertGrid .alert-item");
+            alertButtons.forEach((btn) => {
+                btn.addEventListener("click", function () {
+                    alertButtons.forEach((b) => b.classList.remove("active"));
+                    btn.classList.add("active");
+                    const mode = btn.getAttribute("data-filter");
+                    alertRows.forEach((row) => {
+                        const sev = row.getAttribute("data-alert-severity");
+                        row.style.display = (mode === "all" || sev === mode) ? "" : "none";
+                    });
+                });
+            });
+        })();
+    </script>
+</body>
+</html>

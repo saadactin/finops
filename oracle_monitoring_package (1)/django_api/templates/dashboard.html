@@ -43,32 +43,50 @@
         .header {
             background: linear-gradient(120deg, var(--brand), var(--brand-2));
             color: #fff;
-            padding: 18px 28px;
+            padding: 12px 20px;
             display: flex;
             justify-content: space-between;
             align-items: center;
-            gap: 10px;
+            gap: 8px;
             flex-wrap: wrap;
             box-shadow: var(--shadow);
         }
         .header-links {
             display: flex;
-            gap: 8px;
+            gap: 6px;
             flex-wrap: wrap;
             justify-content: flex-end;
         }
-        .header h1 { margin: 0; font-size: 24px; letter-spacing: 0.2px; }
-        .header .meta { font-size: 12px; color: rgba(238, 250, 255, 0.9); }
+        .header h1 { margin: 0; font-size: 20px; letter-spacing: 0.15px; }
+        .header .meta { font-size: 11px; color: rgba(238, 250, 255, 0.9); }
         .header a {
             color: #fff;
             text-decoration: none;
             font-weight: 700;
             border: 1px solid rgba(255,255,255,.45);
-            padding: 8px 11px;
-            border-radius: 8px;
+            padding: 5px 8px;
+            border-radius: 7px;
+            font-size: 11px;
+            line-height: 1.1;
             transition: all .2s ease;
         }
         .header a:hover { background: rgba(255,255,255,.16); transform: translateY(-1px); }
+        .alert-badge {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 16px;
+            height: 16px;
+            margin-left: 6px;
+            padding: 0 5px;
+            border-radius: 999px;
+            background: #dc2626;
+            color: #fff;
+            font-size: 10px;
+            font-weight: 800;
+            line-height: 1;
+            vertical-align: middle;
+        }
         .container { max-width: 1600px; margin: 18px auto; padding: 0 16px 24px; }
         .filters {
             background: var(--card);
@@ -118,6 +136,16 @@
         @keyframes rise { from { opacity:.8; transform: translateY(4px);} to {opacity:1; transform: translateY(0);} }
         .stat .k { font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: .4px; }
         .stat .v { margin-top: 6px; font-size: 28px; font-weight: 700; color: var(--brand); line-height: 1; }
+        .stat.online { border-left: 4px solid var(--ok); }
+        .stat.offline { border-left: 4px solid var(--bad); }
+        .stat.healthy { border-left: 4px solid var(--ok); }
+        .stat.warning { border-left: 4px solid var(--warn); }
+        .stat.critical { border-left: 4px solid var(--bad); }
+        .stat .v.online { color: var(--ok); }
+        .stat .v.offline { color: var(--bad); }
+        .stat .v.healthy { color: var(--ok); }
+        .stat .v.warning { color: var(--warn); }
+        .stat .v.critical { color: var(--bad); }
         .panel {
             background: var(--card);
             border: 1px solid var(--line);
@@ -389,8 +417,8 @@
             .infra-grid { grid-template-columns: 1fr; }
         }
         @media (max-width: 768px) {
-            .header { padding: 14px 16px; }
-            .header h1 { font-size: 20px; }
+            .header { padding: 10px 12px; }
+            .header h1 { font-size: 18px; }
             .container { padding: 0 10px 16px; }
             .filters { gap: 8px; }
         }
@@ -408,6 +436,12 @@
         <div class="header-links">
             <a href="/monitor/ml/dashboard/" style="margin-right:8px;">🔮 ML Predictions</a>
             <a href="/monitor/infra/register-target/" style="margin-right:8px;">Infra Register</a>
+            <a href="{% url 'agent_monitoring' %}" style="margin-right:8px;">
+                Agent Monitoring
+                {% if agent_monitoring_critical_count > 0 %}
+                <span class="alert-badge">{{ agent_monitoring_critical_count }}</span>
+                {% endif %}
+            </a>
             <a href="{% url 'sqlserver_dashboard' %}" style="margin-right:8px;">SQL Server Dashboard</a>
             <a href="{% url 'notifications' %}" style="margin-right:8px;">Notifications</a>
             {% if can_manage_users %}
@@ -477,16 +511,16 @@
 
         <div class="stats">
             <div class="stat"><div class="k">Registered Agents</div><div class="v">{{ agent_overview|length }}</div></div>
-            <div class="stat"><div class="k">Online</div><div class="v">{{ online_count }}</div></div>
-            <div class="stat"><div class="k">Offline</div><div class="v">{{ offline_count }}</div></div>
+            <div class="stat online"><div class="k">Online</div><div class="v online">{{ online_count }}</div></div>
+            <div class="stat offline"><div class="k">Offline</div><div class="v offline">{{ offline_count }}</div></div>
             <a class="stat-link" href="{% url 'status_breakdown' 'healthy' %}?hours={{ hours }}{% if selected_environment %}&environment={{ selected_environment|urlencode }}{% endif %}{% if selected_os_type %}&os_type={{ selected_os_type|urlencode }}{% endif %}{% if selected_status %}&agent_status={{ selected_status|urlencode }}{% endif %}{% if selected_instance_type %}&instance_type={{ selected_instance_type|urlencode }}{% endif %}">
-                <div class="stat clickable"><div class="k">Healthy (Click)</div><div class="v">{{ health_counts.healthy }}</div></div>
+                <div class="stat clickable healthy"><div class="k">Healthy (Click)</div><div class="v healthy">{{ health_counts.healthy }}</div></div>
             </a>
             <a class="stat-link" href="{% url 'status_breakdown' 'warning' %}?hours={{ hours }}{% if selected_environment %}&environment={{ selected_environment|urlencode }}{% endif %}{% if selected_os_type %}&os_type={{ selected_os_type|urlencode }}{% endif %}{% if selected_status %}&agent_status={{ selected_status|urlencode }}{% endif %}{% if selected_instance_type %}&instance_type={{ selected_instance_type|urlencode }}{% endif %}">
-                <div class="stat clickable"><div class="k">Warning (Click)</div><div class="v">{{ health_counts.warning }}</div></div>
+                <div class="stat clickable warning"><div class="k">Warning (Click)</div><div class="v warning">{{ health_counts.warning }}</div></div>
             </a>
             <a class="stat-link" href="{% url 'status_breakdown' 'critical' %}?hours={{ hours }}{% if selected_environment %}&environment={{ selected_environment|urlencode }}{% endif %}{% if selected_os_type %}&os_type={{ selected_os_type|urlencode }}{% endif %}{% if selected_status %}&agent_status={{ selected_status|urlencode }}{% endif %}{% if selected_instance_type %}&instance_type={{ selected_instance_type|urlencode }}{% endif %}">
-                <div class="stat clickable"><div class="k">Critical (Click)</div><div class="v">{{ health_counts.critical }}</div></div>
+                <div class="stat clickable critical"><div class="k">Critical (Click)</div><div class="v critical">{{ health_counts.critical }}</div></div>
             </a>
         </div>
 
