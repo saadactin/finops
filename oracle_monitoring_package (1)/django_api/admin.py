@@ -1,4 +1,6 @@
 from django.contrib import admin
+from django.contrib.auth.models import User
+from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 from .models import (
     Agent,
     AgentHeartbeat,
@@ -26,6 +28,9 @@ from .models import (
     OracleResource,
     AwsResource,
     AzureResource,
+    AppUserProfile,
+    UserCloudAccess,
+    UserInstanceAccess,
 )
 
 
@@ -226,3 +231,53 @@ class AzureResourceAdmin(admin.ModelAdmin):
     list_display = ("resource_name", "cloud_account", "subscription_id", "region", "resource_group", "service_name", "resource_type", "lifecycle_state")
     list_filter = ("cloud_account", "subscription_id", "region", "resource_type", "lifecycle_state")
     search_fields = ("resource_name", "resource_id", "resource_group", "service_name")
+
+
+@admin.register(UserInstanceAccess)
+class UserInstanceAccessAdmin(admin.ModelAdmin):
+    list_display = ("user", "agent", "can_view", "updated_at")
+    list_filter = ("can_view",)
+    search_fields = ("user__username", "agent__agent_name")
+
+
+@admin.register(UserCloudAccess)
+class UserCloudAccessAdmin(admin.ModelAdmin):
+    list_display = ("user", "cloud_account", "can_view", "updated_at")
+    list_filter = ("can_view", "cloud_account__provider")
+    search_fields = ("user__username", "cloud_account__account_name", "cloud_account__provider")
+
+
+@admin.register(AppUserProfile)
+class AppUserProfileAdmin(admin.ModelAdmin):
+    list_display = ("app_username", "user", "is_active", "updated_at")
+    list_filter = ("is_active",)
+    search_fields = ("app_username", "user__username")
+
+
+class AppUserProfileInline(admin.StackedInline):
+    model = AppUserProfile
+    extra = 0
+    max_num = 1
+
+
+class UserInstanceAccessInline(admin.TabularInline):
+    model = UserInstanceAccess
+    extra = 0
+    autocomplete_fields = ("agent",)
+
+
+class UserCloudAccessInline(admin.TabularInline):
+    model = UserCloudAccess
+    extra = 0
+    autocomplete_fields = ("cloud_account",)
+
+
+class UserAdmin(DjangoUserAdmin):
+    inlines = [AppUserProfileInline, UserInstanceAccessInline, UserCloudAccessInline]
+
+
+try:
+    admin.site.unregister(User)
+except admin.sites.NotRegistered:
+    pass
+admin.site.register(User, UserAdmin)

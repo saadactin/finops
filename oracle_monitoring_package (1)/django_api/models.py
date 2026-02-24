@@ -1,6 +1,7 @@
 
 
 from django.db import models
+from django.conf import settings
 
 class Agent(models.Model):
     DB_TYPE_CHOICES = [
@@ -37,6 +38,53 @@ class Agent(models.Model):
             models.Index(fields=["last_heartbeat"]),
         ]
         ordering = ["agent_name"]
+
+
+class UserInstanceAccess(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="instance_access")
+    agent = models.ForeignKey(Agent, on_delete=models.CASCADE, related_name="user_access")
+    can_view = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("user", "agent")
+        indexes = [
+            models.Index(fields=["user", "can_view"]),
+            models.Index(fields=["agent", "can_view"]),
+        ]
+        ordering = ["user__username", "agent__agent_name"]
+
+
+class AppUserProfile(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="app_profile")
+    app_username = models.CharField(max_length=64, unique=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["app_username"]),
+            models.Index(fields=["is_active"]),
+        ]
+        ordering = ["app_username"]
+
+
+class UserCloudAccess(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="cloud_access")
+    cloud_account = models.ForeignKey("CloudAccount", on_delete=models.CASCADE, related_name="user_access")
+    can_view = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("user", "cloud_account")
+        indexes = [
+            models.Index(fields=["user", "can_view"]),
+            models.Index(fields=["cloud_account", "can_view"]),
+        ]
+        ordering = ["user__username", "cloud_account__provider", "cloud_account__account_name"]
 
 
 class AgentHeartbeat(models.Model):

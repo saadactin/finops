@@ -5,36 +5,86 @@ from rest_framework.decorators import throttle_classes
 from rest_framework.response import Response
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth.models import User, Group
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.http import require_http_methods
-from django.http import HttpResponse
+from django.http import HttpResponse, HttpResponseForbidden
 from django.db.models import Avg, Max, Min, Q, Count, Sum
 from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.conf import settings
 from django.core.mail import send_mail
-from .auth_utils import role_required
+from .auth_utils import (
+    role_required,
+    user_has_permission,
+    get_user_role,
+    get_user_display_name,
+    get_accessible_agent_names,
+    can_access_agent,
+    get_accessible_cloud_account_ids,
+    get_accessible_cloud_providers,
+    PERM_INFRA_MANAGE,
+    PERM_CLOUD_DISCOVERY,
+    PERM_CLOUD_ACCOUNT_MANAGE,
+)
 from .throttles import AgentIngestThrottle
 from .models import (
     Agent, AgentHeartbeat, SystemMetric, InstanceMetric, ProcessSample, ServiceStatus,
     Incident, DowntimeHistory, SLASummary, WebNotification,
     AgentMetric, WaitEventMetric, SqlPerformanceMetric, WaitSqlSample, OracleDbSnapshot, SqlServerDbSnapshot,
     RCAReport, CloudAccount, OracleTenancy, OracleCompartment, OracleResource, AwsResource, AzureResource,
-    RegisteredInfraTarget
+    RegisteredInfraTarget, AppUserProfile, UserCloudAccess, UserInstanceAccess
 )
-from datetime import datetime, date, time, timedelta, timezone as dt_timezone
+from datetime import datetime, date, time as dt_time, timedelta, timezone as dt_timezone
 from collections import defaultdict
 from io import BytesIO
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 from decimal import Decimal
 import csv
+import ast
 import json
 import os
 import re
 import time
 import random
+
+
+def _deny_if_missing_permission(request, permission):
+    if user_has_permission(request.user, permission):
+        return None
+    return HttpResponseForbidden("Insufficient permissions")
+
+
+def _accessible_agent_names_for_user(user):
+    return set(get_accessible_agent_names(user))
+
+
+def _deny_if_no_agent_access(request, agent_name):
+    if can_access_agent(request.user, agent_name):
+        return None
+    return HttpResponseForbidden("Insufficient permissions")
+
+
+def _accessible_cloud_account_ids_for_user(user, provider=None):
+    return set(get_accessible_cloud_account_ids(user, provider=provider))
+
+
+def _run_cloud_auto_discovery_scoped(provider, discover_fn, accessible_account_ids, force=False, account_id=None):
+    if account_id:
+        if account_id not in accessible_account_ids:
+            return {"ran": 0, "errors": ["Insufficient permissions for selected cloud account."], "interval_minutes": _cloud_discovery_interval_minutes()}
+        return _run_cloud_auto_discovery(provider, discover_fn, force=force, account_id=account_id)
+
+    ran = 0
+    errors = []
+    interval = _cloud_discovery_interval_minutes()
+    for cid in sorted(accessible_account_ids):
+        result = _run_cloud_auto_discovery(provider, discover_fn, force=force, account_id=cid)
+        ran += int(result.get("ran") or 0)
+        errors.extend(list(result.get("errors") or []))
+    return {"ran": ran, "errors": errors, "interval_minutes": interval}
 
 
 @api_view(['POST'])
@@ -434,7 +484,7 @@ def make_json_safe(value):
         return {str(k): make_json_safe(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [make_json_safe(v) for v in value]
-    if isinstance(value, (datetime, date, time)):
+    if isinstance(value, (datetime, date, dt_time)):
         return value.isoformat()
     if isinstance(value, Decimal):
         return float(value)
@@ -867,10 +917,42 @@ def _agent_status_reason_items(metric, heartbeat_age_seconds=None):
 
 def _build_oci_config_from_account(account, tenancy_ocid=None):
     tenancy_value = (tenancy_ocid or account.tenant_identifier or "").strip()
+    def _normalize_region(raw_value):
+        raw = str(raw_value or "").strip()
+        if not raw:
+            return ""
+        # Canonical OCI region id (e.g. ap-mumbai-1).
+        lowered = raw.lower()
+        if re.match(r"^[a-z]{2}-[a-z0-9-]+-[0-9]+$", lowered):
+            return lowered
+        # Short home-region keys used by OCI tenancy response (e.g. BOM, IAD).
+        short_map = {
+            "BOM": "ap-mumbai-1",
+            "HYD": "ap-hyderabad-1",
+            "SIN": "ap-singapore-1",
+            "TYO": "ap-tokyo-1",
+            "ICN": "ap-chuncheon-1",
+            "NRT": "ap-osaka-1",
+            "IAD": "us-ashburn-1",
+            "PHX": "us-phoenix-1",
+            "SJC": "us-sanjose-1",
+            "YUL": "ca-montreal-1",
+            "YYZ": "ca-toronto-1",
+            "FRA": "eu-frankfurt-1",
+            "ZRH": "eu-zurich-1",
+            "LHR": "uk-london-1",
+            "GRU": "sa-saopaulo-1",
+            "SYD": "ap-sydney-1",
+            "MEL": "ap-melbourne-1",
+            "JED": "me-jeddah-1",
+            "DXB": "me-dubai-1",
+        }
+        return short_map.get(raw.upper(), raw)
+
     default_region = (
-        (account.region or "").strip()
-        or os.getenv("ACTMON_OCI_DEFAULT_REGION", "").strip()
-        or os.getenv("ACTMON_OCI_USAGE_REGION", "").strip()
+        _normalize_region(account.region)
+        or _normalize_region(os.getenv("ACTMON_OCI_DEFAULT_REGION", "").strip())
+        or _normalize_region(os.getenv("ACTMON_OCI_USAGE_REGION", "").strip())
         or "us-ashburn-1"
     )
     cfg = {
@@ -896,6 +978,93 @@ def _build_oci_config_from_account(account, tenancy_ocid=None):
     return cfg
 
 
+def _oci_auth_context(config, account=None):
+    key_content = str(config.get("key_content") or "")
+    header = ""
+    if key_content:
+        lines = key_content.splitlines()
+        header = (lines[0] if lines else "").strip()
+    if "ENCRYPTED PRIVATE KEY" in header:
+        key_kind = "encrypted_private_key"
+    elif "PRIVATE KEY" in header:
+        key_kind = "private_key"
+    elif key_content:
+        key_kind = "key_content_non_pem"
+    else:
+        key_kind = "key_file"
+    return (
+        f"account={(getattr(account, 'account_name', None) or '-')}"
+        f" | account_id={(getattr(account, 'id', None) or '-')}"
+        f" | configured_region={(config.get('region') or '-')}"
+        f" | key_source={'key_content' if key_content else 'key_file'}"
+        f" | key_kind={key_kind}"
+        f" | passphrase_set={'yes' if config.get('pass_phrase') else 'no'}"
+    )
+
+
+def _extract_oci_error_fields(ex):
+    fields = {}
+    attr_map = {
+        "status": "status",
+        "code": "code",
+        "message": "message",
+        "operation_name": "operation_name",
+        "request_endpoint": "request_endpoint",
+        "target_service": "target_service",
+        "opc_request_id": "opc_request_id",
+    }
+    for attr, key in attr_map.items():
+        v = getattr(ex, attr, None)
+        if v not in (None, ""):
+            fields[key] = v
+
+    if not fields:
+        raw = str(ex or "").strip()
+        parsed = None
+        if raw.startswith("{") and raw.endswith("}"):
+            try:
+                parsed = ast.literal_eval(raw)
+            except Exception:
+                parsed = None
+        if isinstance(parsed, dict):
+            fields["status"] = parsed.get("status")
+            fields["code"] = parsed.get("code")
+            fields["message"] = parsed.get("message")
+            fields["operation_name"] = parsed.get("operation_name")
+            fields["request_endpoint"] = parsed.get("request_endpoint")
+            fields["target_service"] = parsed.get("target_service")
+            fields["opc_request_id"] = parsed.get("opc-request-id") or parsed.get("opc_request_id")
+    return fields
+
+
+def _format_oci_error(ex, context):
+    f = _extract_oci_error_fields(ex)
+    if not f:
+        return f"{context}: {ex}"
+    parts = [context]
+    if f.get("target_service"):
+        parts.append(f"service={f.get('target_service')}")
+    if f.get("status") is not None:
+        parts.append(f"status={f.get('status')}")
+    if f.get("code"):
+        parts.append(f"code={f.get('code')}")
+    if f.get("operation_name"):
+        parts.append(f"operation={f.get('operation_name')}")
+    if f.get("opc_request_id"):
+        parts.append(f"opc_request_id={f.get('opc_request_id')}")
+    if f.get("request_endpoint"):
+        parts.append(f"endpoint={f.get('request_endpoint')}")
+    if f.get("message"):
+        parts.append(f"message={f.get('message')}")
+    lower_code = str(f.get("code") or "").lower()
+    lower_msg = str(f.get("message") or "").lower()
+    if lower_code == "notauthenticated" or "authentication" in lower_msg:
+        parts.append(
+            "hint=Verify tenancy/user OCID, fingerprint, matching private key, passphrase (if encrypted), and system clock."
+        )
+    return " | ".join(str(x) for x in parts if str(x).strip())
+
+
 def _oracle_auto_discover(account, tenancy_obj=None):
     try:
         import oci
@@ -919,8 +1088,13 @@ def _oracle_auto_discover(account, tenancy_obj=None):
     if config.get("key_file") and not os.path.exists(config["key_file"]):
         raise RuntimeError(f"OCI key file not found: {config['key_file']}")
 
-    identity = oci.identity.IdentityClient(config)
-    tenancy_data = identity.get_tenancy(config["tenancy"]).data
+    try:
+        identity = oci.identity.IdentityClient(config)
+        tenancy_data = identity.get_tenancy(config["tenancy"]).data
+    except Exception as ex:
+        raise RuntimeError(
+            _format_oci_error(ex, f"OCI identity authentication failed | {_oci_auth_context(config, account=account)}")
+        ) from ex
     if tenancy_obj is None:
         tenancy_obj, _ = OracleTenancy.objects.update_or_create(
             cloud_account=account,
@@ -1231,9 +1405,21 @@ def _oracle_auto_discover(account, tenancy_obj=None):
 @login_required(login_url='login')
 @role_required(["Admin", "Operator", "Viewer"])
 def dashboard(request):
+    accessible_names = _accessible_agent_names_for_user(request.user)
+    current_role = get_user_role(request.user)
+    user_display_name = get_user_display_name(request.user)
+    accessible_providers = set(get_accessible_cloud_providers(request.user))
+    oracle_account_ids = _accessible_cloud_account_ids_for_user(request.user, provider="Oracle")
+    azure_account_ids = _accessible_cloud_account_ids_for_user(request.user, provider="Azure")
+    aws_account_ids = _accessible_cloud_account_ids_for_user(request.user, provider="AWS")
     infra_action = (request.GET.get("infra_action") or "").strip().lower()
     infra_agent_name = (request.GET.get("infra_agent") or "").strip()
     if infra_action in {"remove", "restore"} and infra_agent_name:
+        deny = _deny_if_missing_permission(request, PERM_INFRA_MANAGE)
+        if deny is not None:
+            return deny
+        if infra_agent_name not in accessible_names:
+            return HttpResponseForbidden("Insufficient permissions")
         agent_obj = Agent.objects.filter(agent_name=infra_agent_name).first()
         if agent_obj:
             agent_obj.infra_monitoring_enabled = infra_action == "restore"
@@ -1248,7 +1434,7 @@ def dashboard(request):
     status_filter = request.GET.get('status', '').strip().lower()
     instance_type_filter = request.GET.get('instance_type', '').strip()
 
-    agents_qs = Agent.objects.filter(infra_monitoring_enabled=True).order_by('agent_name')
+    agents_qs = Agent.objects.filter(infra_monitoring_enabled=True, agent_name__in=accessible_names).order_by('agent_name')
     if env_filter:
         agents_qs = agents_qs.filter(environment=env_filter)
     if os_filter:
@@ -1409,7 +1595,7 @@ def dashboard(request):
     infra_agents = []
     infra_source_qs = agents_qs.filter(infra_monitoring_enabled=True)
     if not infra_source_qs.exists():
-        infra_source_qs = Agent.objects.filter(infra_monitoring_enabled=True).order_by("agent_name")
+        infra_source_qs = Agent.objects.filter(infra_monitoring_enabled=True, agent_name__in=accessible_names).order_by("agent_name")
     registered_targets_by_agent = defaultdict(set)
     for rt in RegisteredInfraTarget.objects.filter(is_active=True).values("agent_id", "target_type", "target_name", "target_subtype"):
         key = (
@@ -1442,7 +1628,20 @@ def dashboard(request):
             "services": services[:15],
         })
 
+    oracle_monitor_agent = (
+        Agent.objects
+        .filter(db_type="Oracle", infra_monitoring_enabled=True, agent_name__in=accessible_names)
+        .order_by("-last_heartbeat", "agent_name")
+        .first()
+    )
+    oracle_monitor_url = (
+        f"/monitor/agent/{oracle_monitor_agent.agent_name}/"
+        if oracle_monitor_agent
+        else "/monitor/dashboard/?instance_type=Oracle"
+    )
+
     context = {
+        'user_display_name': user_display_name,
         'metrics': metrics[:10],
         'agent_overview': agent_overview,
         'online_count': online_count,
@@ -1461,7 +1660,7 @@ def dashboard(request):
         'selected_status': status_filter,
         'selected_instance_type': instance_type_filter,
         'environment_options': ['Production', 'UAT', 'Development'],
-        'os_type_options': sorted([x for x in Agent.objects.exclude(os_type='').values_list('os_type', flat=True).distinct()]),
+            'os_type_options': sorted([x for x in Agent.objects.filter(agent_name__in=accessible_names).exclude(os_type='').values_list('os_type', flat=True).distinct()]),
         'instance_type_options': ['Oracle', 'MySQL', 'Application', 'Tomcat', 'Custom'],
         'time_options': [1, 6, 24, 7*24],
         'cloud_counts': {
@@ -1474,32 +1673,41 @@ def dashboard(request):
             'aws_accounts': CloudAccount.objects.filter(provider="AWS", is_active=True).count(),
             'aws_resources': AwsResource.objects.count(),
         },
-        'finops_rows': [
-            {
-                "provider": "Oracle",
-                "accounts": CloudAccount.objects.filter(provider="Oracle", is_active=True).count(),
-                "resources": OracleResource.objects.count(),
-                "register_url": "/monitor/cloud/oracle/register/",
-                "inventory_url": "/monitor/cloud/oracle/",
-                "cost_url": "/monitor/cloud/oracle/cost/",
-            },
-            {
-                "provider": "Azure",
-                "accounts": CloudAccount.objects.filter(provider="Azure", is_active=True).count(),
-                "resources": AzureResource.objects.count(),
-                "register_url": "/monitor/cloud/azure/register/",
-                "inventory_url": "/monitor/cloud/azure/",
-                "cost_url": "/monitor/cloud/azure/cost/",
-            },
-            {
-                "provider": "AWS",
-                "accounts": CloudAccount.objects.filter(provider="AWS", is_active=True).count(),
-                "resources": AwsResource.objects.count(),
-                "register_url": "/monitor/cloud/aws/register/",
-                "inventory_url": "/monitor/cloud/aws/",
-                "cost_url": "/monitor/cloud/aws/cost/",
-            },
-        ],
+        'finops_rows': (
+            [
+                {
+                    "provider": "Oracle",
+                    "accounts": CloudAccount.objects.filter(provider="Oracle", is_active=True, id__in=oracle_account_ids).count(),
+                    "resources": OracleResource.objects.filter(compartment__tenancy__cloud_account_id__in=oracle_account_ids).count(),
+                    "monitor_url": oracle_monitor_url,
+                    "register_url": "/monitor/cloud/oracle/register/",
+                    "inventory_url": "/monitor/cloud/oracle/",
+                    "cost_url": "/monitor/cloud/oracle/cost/",
+                }
+            ] if "Oracle" in accessible_providers else []
+        ) + (
+            [
+                {
+                    "provider": "Azure",
+                    "accounts": CloudAccount.objects.filter(provider="Azure", is_active=True, id__in=azure_account_ids).count(),
+                    "resources": AzureResource.objects.filter(cloud_account_id__in=azure_account_ids).count(),
+                    "register_url": "/monitor/cloud/azure/register/",
+                    "inventory_url": "/monitor/cloud/azure/",
+                    "cost_url": "/monitor/cloud/azure/cost/",
+                }
+            ] if "Azure" in accessible_providers else []
+        ) + (
+            [
+                {
+                    "provider": "AWS",
+                    "accounts": CloudAccount.objects.filter(provider="AWS", is_active=True, id__in=aws_account_ids).count(),
+                    "resources": AwsResource.objects.filter(cloud_account_id__in=aws_account_ids).count(),
+                    "register_url": "/monitor/cloud/aws/register/",
+                    "inventory_url": "/monitor/cloud/aws/",
+                    "cost_url": "/monitor/cloud/aws/cost/",
+                }
+            ] if "AWS" in accessible_providers else []
+        ),
         'integration_rows': [
             {
                 "name": "Web Notifications",
@@ -1518,7 +1726,7 @@ def dashboard(request):
             {
                 "name": "Agent Ingest API",
                 "status": "Active",
-                "metric": Agent.objects.count(),
+                "metric": Agent.objects.filter(agent_name__in=accessible_names).count(),
                 "metric_label": "Registered Agents",
                 "url": "/monitor/dashboard/",
             },
@@ -1545,9 +1753,174 @@ def dashboard(request):
         ],
         'infra_agents': infra_agents,
         'registered_target_count': RegisteredInfraTarget.objects.filter(is_active=True).count(),
+        'show_no_instance_access_message': (current_role != "Admin" and len(accessible_names) == 0),
+        'show_no_agent_data_message': (len(agent_overview) == 0),
+        'can_manage_users': (current_role == "Admin"),
     }
     
     return render(request, 'dashboard.html', context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin"])
+@require_http_methods(["GET", "POST"])
+def user_management(request):
+    message = ""
+    error = ""
+
+    def _parse_ints(values):
+        out = []
+        for v in values:
+            try:
+                out.append(int(v))
+            except Exception:
+                continue
+        return out
+
+    if request.method == "POST":
+        action = (request.POST.get("action") or "").strip()
+        try:
+            if action == "create_user":
+                username = (request.POST.get("username") or "").strip()
+                app_username = (request.POST.get("app_username") or "").strip() or username
+                password = (request.POST.get("password") or "").strip()
+                role = (request.POST.get("role") or "Viewer").strip()
+                is_active = (request.POST.get("is_active") or "1") == "1"
+                cloud_ids = _parse_ints(request.POST.getlist("cloud_account_ids"))
+                agent_ids = _parse_ints(request.POST.getlist("agent_ids"))
+                if not username or not password:
+                    raise ValueError("Username and password are required.")
+                if User.objects.filter(username=username).exists():
+                    raise ValueError("Username already exists.")
+                if AppUserProfile.objects.filter(app_username=app_username).exists():
+                    raise ValueError("App username already exists.")
+                if role not in {"Admin", "Operator", "Viewer"}:
+                    role = "Viewer"
+                user = User.objects.create_user(username=username, password=password)
+                user.is_active = is_active
+                user.is_staff = True
+                user.save()
+                grp = Group.objects.get(name=role)
+                user.groups.set([grp])
+                AppUserProfile.objects.update_or_create(
+                    user=user,
+                    defaults={"app_username": app_username, "is_active": is_active},
+                )
+                UserCloudAccess.objects.filter(user=user).delete()
+                UserCloudAccess.objects.bulk_create(
+                    [UserCloudAccess(user=user, cloud_account_id=cid, can_view=True) for cid in cloud_ids]
+                )
+                UserInstanceAccess.objects.filter(user=user).delete()
+                UserInstanceAccess.objects.bulk_create(
+                    [UserInstanceAccess(user=user, agent_id=aid, can_view=True) for aid in agent_ids]
+                )
+                message = f"User '{username}' created."
+
+            elif action == "update_user":
+                user_id = int(request.POST.get("user_id") or 0)
+                if not user_id:
+                    raise ValueError("Select user to update.")
+                user = User.objects.get(id=user_id)
+                app_username = (request.POST.get("app_username") or "").strip() or user.username
+                role = (request.POST.get("role") or "Viewer").strip()
+                is_active = (request.POST.get("is_active") or "1") == "1"
+                reset_password = (request.POST.get("reset_password") or "").strip()
+                cloud_ids = _parse_ints(request.POST.getlist("cloud_account_ids"))
+                agent_ids = _parse_ints(request.POST.getlist("agent_ids"))
+                if role not in {"Admin", "Operator", "Viewer"}:
+                    role = "Viewer"
+                existing = AppUserProfile.objects.filter(app_username=app_username).exclude(user=user)
+                if existing.exists():
+                    raise ValueError("App username already exists.")
+
+                user.is_active = is_active
+                user.is_staff = True
+                if reset_password:
+                    user.set_password(reset_password)
+                user.save()
+                grp = Group.objects.get(name=role)
+                user.groups.set([grp])
+                AppUserProfile.objects.update_or_create(
+                    user=user,
+                    defaults={"app_username": app_username, "is_active": is_active},
+                )
+                UserCloudAccess.objects.filter(user=user).delete()
+                UserCloudAccess.objects.bulk_create(
+                    [UserCloudAccess(user=user, cloud_account_id=cid, can_view=True) for cid in cloud_ids]
+                )
+                UserInstanceAccess.objects.filter(user=user).delete()
+                UserInstanceAccess.objects.bulk_create(
+                    [UserInstanceAccess(user=user, agent_id=aid, can_view=True) for aid in agent_ids]
+                )
+                message = f"User '{user.username}' updated."
+
+            elif action == "delete_user":
+                user_id = int(request.POST.get("user_id") or 0)
+                if not user_id:
+                    raise ValueError("Select user to delete.")
+                user = User.objects.get(id=user_id)
+                if user == request.user:
+                    raise ValueError("You cannot delete your own logged-in user.")
+                uname = user.username
+                user.delete()
+                message = f"User '{uname}' deleted."
+        except Exception as ex:
+            error = str(ex)
+
+    users = User.objects.all().order_by("username")
+    selected_user_id = int(request.GET.get("user_id") or request.POST.get("user_id") or 0)
+    selected_user = users.filter(id=selected_user_id).first() if selected_user_id else users.first()
+    selected_user_role = "Viewer"
+    selected_app_username = ""
+    selected_cloud_ids = set()
+    selected_agent_ids = set()
+    if selected_user:
+        if selected_user.is_superuser or selected_user.groups.filter(name="Admin").exists():
+            selected_user_role = "Admin"
+        elif selected_user.groups.filter(name="Operator").exists():
+            selected_user_role = "Operator"
+        else:
+            selected_user_role = "Viewer"
+        selected_app_username = (getattr(selected_user, "app_profile", None).app_username if getattr(selected_user, "app_profile", None) else selected_user.username)
+        selected_cloud_ids = set(UserCloudAccess.objects.filter(user=selected_user, can_view=True).values_list("cloud_account_id", flat=True))
+        selected_agent_ids = set(UserInstanceAccess.objects.filter(user=selected_user, can_view=True).values_list("agent_id", flat=True))
+
+    cloud_accounts = CloudAccount.objects.filter(is_active=True).order_by("provider", "account_name")
+    agents = Agent.objects.order_by("agent_name")
+    user_rows = []
+    for u in users:
+        role = "Viewer"
+        if u.is_superuser or u.groups.filter(name="Admin").exists():
+            role = "Admin"
+        elif u.groups.filter(name="Operator").exists():
+            role = "Operator"
+        app_profile = getattr(u, "app_profile", None)
+        user_rows.append(
+            {
+                "id": u.id,
+                "username": u.username,
+                "app_username": (app_profile.app_username if app_profile else u.username),
+                "role": role,
+                "is_active": u.is_active,
+                "cloud_count": UserCloudAccess.objects.filter(user=u, can_view=True).count(),
+                "agent_count": UserInstanceAccess.objects.filter(user=u, can_view=True).count(),
+            }
+        )
+
+    context = {
+        "message": message,
+        "error": error,
+        "users": users,
+        "user_rows": user_rows,
+        "selected_user": selected_user,
+        "selected_user_role": selected_user_role,
+        "selected_app_username": selected_app_username,
+        "selected_cloud_ids": selected_cloud_ids,
+        "selected_agent_ids": selected_agent_ids,
+        "cloud_accounts": cloud_accounts,
+        "agents": agents,
+    }
+    return render(request, "user_management.html", context)
 
 
 @login_required(login_url='login')
@@ -1556,6 +1929,7 @@ def dashboard(request):
 def infra_target_register(request):
     message = ""
     error = ""
+    accessible_names = _accessible_agent_names_for_user(request.user)
     prefill = {
         "agent_name": (request.GET.get("agent") or "").strip(),
         "target_type": (request.GET.get("target_type") or "").strip().lower(),
@@ -1566,6 +1940,9 @@ def infra_target_register(request):
         prefill["target_type"] = "database"
 
     if request.method == "POST":
+        deny = _deny_if_missing_permission(request, PERM_INFRA_MANAGE)
+        if deny is not None:
+            return deny
         try:
             agent_name = (request.POST.get("agent_name") or "").strip()
             target_type = (request.POST.get("target_type") or "").strip().lower()
@@ -1578,6 +1955,8 @@ def infra_target_register(request):
                 raise ValueError("Invalid target type.")
             if not agent_name or not target_name:
                 raise ValueError("Agent and target name are required.")
+            if agent_name not in accessible_names:
+                raise ValueError("Selected agent is outside your scope.")
             agent = Agent.objects.get(agent_name=agent_name)
             obj, created = RegisteredInfraTarget.objects.update_or_create(
                 agent=agent,
@@ -1662,8 +2041,8 @@ def infra_target_register(request):
         "message": message,
         "error": error,
         "prefill": prefill,
-        "agents": Agent.objects.order_by("agent_name"),
-        "registered_targets": registered_targets,
+        "agents": Agent.objects.filter(agent_name__in=accessible_names).order_by("agent_name"),
+        "registered_targets": registered_targets.filter(agent__agent_name__in=accessible_names),
     }
     return render(request, "infra_target_register.html", context)
 
@@ -1671,9 +2050,15 @@ def infra_target_register(request):
 @login_required(login_url='login')
 @role_required(["Admin", "Operator", "Viewer"])
 def infra_instances_overview(request):
+    accessible_names = _accessible_agent_names_for_user(request.user)
     infra_action = (request.GET.get("infra_action") or "").strip().lower()
     infra_agent_name = (request.GET.get("infra_agent") or "").strip()
     if infra_action in {"remove", "restore"} and infra_agent_name:
+        deny = _deny_if_missing_permission(request, PERM_INFRA_MANAGE)
+        if deny is not None:
+            return deny
+        if infra_agent_name not in accessible_names:
+            return HttpResponseForbidden("Insufficient permissions")
         agent_obj = Agent.objects.filter(agent_name=infra_agent_name).first()
         if agent_obj:
             agent_obj.infra_monitoring_enabled = infra_action == "restore"
@@ -1694,7 +2079,7 @@ def infra_instances_overview(request):
     show_removed = (request.GET.get("show_removed") or "").strip() == "1"
     now = timezone.now()
     rows = []
-    agents_qs = Agent.objects.all().order_by("agent_name")
+    agents_qs = Agent.objects.filter(agent_name__in=accessible_names).order_by("agent_name")
     if not show_removed:
         agents_qs = agents_qs.filter(infra_monitoring_enabled=True)
     for agent in agents_qs:
@@ -1732,6 +2117,12 @@ def infra_instances_overview(request):
 @login_required(login_url='login')
 @role_required(["Admin", "Operator", "Viewer"])
 def infra_toggle_monitoring(request, agent_name):
+    deny = _deny_if_missing_permission(request, PERM_INFRA_MANAGE)
+    if deny is not None:
+        return deny
+    deny = _deny_if_no_agent_access(request, agent_name)
+    if deny is not None:
+        return deny
     agent = get_object_or_404(Agent, agent_name=agent_name)
     enabled = (request.GET.get("enabled") or "").strip()
     if enabled == "1":
@@ -1746,9 +2137,15 @@ def infra_toggle_monitoring(request, agent_name):
 @login_required(login_url='login')
 @role_required(["Admin", "Operator", "Viewer"])
 def infra_instance_detail(request, agent_name):
+    deny = _deny_if_no_agent_access(request, agent_name)
+    if deny is not None:
+        return deny
     agent = get_object_or_404(Agent, agent_name=agent_name)
     infra_action = (request.GET.get("infra_action") or "").strip().lower()
     if infra_action in {"remove", "restore"}:
+        deny = _deny_if_missing_permission(request, PERM_INFRA_MANAGE)
+        if deny is not None:
+            return deny
         agent.infra_monitoring_enabled = infra_action == "restore"
         agent.save(update_fields=["infra_monitoring_enabled", "updated_at"])
         return redirect(f"/monitor/infra/instance/{agent_name}/")
@@ -1802,7 +2199,9 @@ def cloud_provider_placeholder(request, provider):
     provider_name = (provider or "").strip().upper()
     if provider_name not in {"AZURE", "AWS"}:
         return redirect("dashboard")
-    accounts = CloudAccount.objects.filter(provider=provider_name.title()).order_by("account_name")
+    provider_title = provider_name.title()
+    accessible_ids = _accessible_cloud_account_ids_for_user(request.user, provider=provider_title)
+    accounts = CloudAccount.objects.filter(provider=provider_title, id__in=accessible_ids).order_by("account_name")
     context = {
         "provider": provider_name,
         "accounts": accounts,
@@ -2367,8 +2766,19 @@ def _fetch_azure_actual_cost_by_component(account, start_utc, end_utc):
 def azure_cloud_register(request):
     message = ""
     error = ""
+    accessible_ids = _accessible_cloud_account_ids_for_user(request.user, provider="Azure")
     if request.method == "POST":
         action = (request.POST.get("action") or "").strip()
+        manage_actions = {"register_account", "update_account_credentials", "delete_account"}
+        discovery_actions = {"sync_account"}
+        if action in manage_actions:
+            deny = _deny_if_missing_permission(request, PERM_CLOUD_ACCOUNT_MANAGE)
+            if deny is not None:
+                return deny
+        elif action in discovery_actions:
+            deny = _deny_if_missing_permission(request, PERM_CLOUD_DISCOVERY)
+            if deny is not None:
+                return deny
         try:
             if action == "register_account":
                 account_name = (request.POST.get("account_name") or "").strip()
@@ -2414,6 +2824,8 @@ def azure_cloud_register(request):
                 cloud_account_id = int(request.POST.get("cloud_account_id") or 0)
                 if not cloud_account_id:
                     raise ValueError("Cloud account is required for sync.")
+                if cloud_account_id not in accessible_ids:
+                    raise ValueError("Cloud account is outside your scope.")
                 acc = CloudAccount.objects.get(id=cloud_account_id, provider="Azure")
                 d = _azure_auto_discover(acc)
                 message = (
@@ -2424,6 +2836,8 @@ def azure_cloud_register(request):
                 cloud_account_id = int(request.POST.get("cloud_account_id") or 0)
                 if not cloud_account_id:
                     raise ValueError("Cloud account is required.")
+                if cloud_account_id not in accessible_ids:
+                    raise ValueError("Cloud account is outside your scope.")
                 acc = CloudAccount.objects.get(id=cloud_account_id, provider="Azure")
                 acc.account_name = (request.POST.get("account_name") or acc.account_name).strip() or acc.account_name
                 acc.region = (request.POST.get("region") or acc.region).strip()
@@ -2457,6 +2871,8 @@ def azure_cloud_register(request):
                     raise ValueError("Cloud account is required.")
                 if confirm_text != "DELETE":
                     raise ValueError("Type DELETE to confirm account deletion.")
+                if cloud_account_id not in accessible_ids:
+                    raise ValueError("Cloud account is outside your scope.")
                 acc = CloudAccount.objects.get(id=cloud_account_id, provider="Azure")
                 account_name = acc.account_name
                 acc.delete()
@@ -2464,7 +2880,7 @@ def azure_cloud_register(request):
         except Exception as ex:
             error = str(ex)
 
-    accounts = CloudAccount.objects.filter(provider="Azure").order_by("account_name")
+    accounts = CloudAccount.objects.filter(provider="Azure", id__in=accessible_ids).order_by("account_name")
     context = {
         "message": message,
         "error": error,
@@ -2485,20 +2901,25 @@ def azure_cloud_register(request):
 def azure_cloud_inventory(request):
     account_id = (request.GET.get("account_id") or "").strip()
     auto_sync = (request.GET.get("auto_sync") or "").strip() == "1"
+    accessible_ids = _accessible_cloud_account_ids_for_user(request.user, provider="Azure")
+    account_id_int = int(account_id) if account_id.isdigit() else None
+    if account_id_int and account_id_int not in accessible_ids:
+        return HttpResponseForbidden("Insufficient permissions")
     sync_messages = []
     sync_errors = []
-    auto_sync_result = _run_cloud_auto_discovery(
+    auto_sync_result = _run_cloud_auto_discovery_scoped(
         "Azure",
         _azure_auto_discover,
+        accessible_account_ids=accessible_ids,
         force=auto_sync,
-        account_id=(int(account_id) if account_id.isdigit() else None),
+        account_id=account_id_int,
     )
     if auto_sync and auto_sync_result["ran"] > 0:
         sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} Azure account(s).")
     sync_errors.extend(auto_sync_result["errors"])
 
-    accounts = CloudAccount.objects.filter(provider="Azure").order_by("account_name")
-    resources = AzureResource.objects.select_related("cloud_account").order_by(
+    accounts = CloudAccount.objects.filter(provider="Azure", id__in=accessible_ids).order_by("account_name")
+    resources = AzureResource.objects.select_related("cloud_account").filter(cloud_account_id__in=accessible_ids).order_by(
         "cloud_account__account_name", "region", "resource_group", "resource_type", "resource_name"
     )
     context = {
@@ -2506,13 +2927,13 @@ def azure_cloud_inventory(request):
         "resources": resources,
         "counts": {
             "accounts": accounts.count(),
-            "regions": AzureResource.objects.values("region").distinct().count(),
-            "instances": AzureResource.objects.filter(resource_type="instance").count(),
-            "storage": AzureResource.objects.filter(resource_type="storage").count(),
-            "databases": AzureResource.objects.filter(resource_type="database").count(),
-            "networking": AzureResource.objects.filter(resource_type="networking").count(),
-            "object_storage": AzureResource.objects.filter(resource_type="object_storage").count(),
-            "other": AzureResource.objects.filter(resource_type="other").count(),
+            "regions": AzureResource.objects.filter(cloud_account_id__in=accessible_ids).values("region").distinct().count(),
+            "instances": AzureResource.objects.filter(cloud_account_id__in=accessible_ids, resource_type="instance").count(),
+            "storage": AzureResource.objects.filter(cloud_account_id__in=accessible_ids, resource_type="storage").count(),
+            "databases": AzureResource.objects.filter(cloud_account_id__in=accessible_ids, resource_type="database").count(),
+            "networking": AzureResource.objects.filter(cloud_account_id__in=accessible_ids, resource_type="networking").count(),
+            "object_storage": AzureResource.objects.filter(cloud_account_id__in=accessible_ids, resource_type="object_storage").count(),
+            "other": AzureResource.objects.filter(cloud_account_id__in=accessible_ids, resource_type="other").count(),
         },
         "sync_messages": sync_messages,
         "sync_errors": sync_errors,
@@ -2526,6 +2947,10 @@ def azure_cloud_cost_dashboard(request):
     account_id = (request.GET.get("account_id") or "").strip()
     selected_region = (request.GET.get("region") or "").strip()
     auto_sync = (request.GET.get("auto_sync") or "").strip() == "1"
+    accessible_ids = _accessible_cloud_account_ids_for_user(request.user, provider="Azure")
+    account_id_int = int(account_id) if account_id.isdigit() else None
+    if account_id_int and account_id_int not in accessible_ids:
+        return HttpResponseForbidden("Insufficient permissions")
     # Default to actual billed cost to avoid flat-rate estimate confusion.
     actual_cost = (request.GET.get("actual_cost") or "1").strip() == "1"
     period_key = (request.GET.get("cost_period") or "last_30_days").strip()
@@ -2548,19 +2973,20 @@ def azure_cloud_cost_dashboard(request):
     sync_messages = []
     sync_errors = []
     if auto_sync:
-        auto_sync_result = _run_cloud_auto_discovery(
+        auto_sync_result = _run_cloud_auto_discovery_scoped(
             "Azure",
             _azure_auto_discover,
+            accessible_account_ids=accessible_ids,
             force=True,
-            account_id=(int(account_id) if account_id.isdigit() else None),
+            account_id=account_id_int,
         )
         if auto_sync_result["ran"] > 0:
             sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} Azure account(s).")
         sync_errors = list(auto_sync_result["errors"])
 
-    resources_qs = AzureResource.objects.select_related("cloud_account").all()
-    if account_id.isdigit():
-        resources_qs = resources_qs.filter(cloud_account_id=int(account_id))
+    resources_qs = AzureResource.objects.select_related("cloud_account").filter(cloud_account_id__in=accessible_ids)
+    if account_id_int:
+        resources_qs = resources_qs.filter(cloud_account_id=account_id_int)
     if selected_region:
         resources_qs = resources_qs.filter(region__iexact=selected_region)
 
@@ -2665,9 +3091,9 @@ def azure_cloud_cost_dashboard(request):
     actual_component_errors = []
     actual_component_dimension = ""
     if actual_cost:
-        targets = CloudAccount.objects.filter(provider="Azure")
-        if account_id.isdigit():
-            targets = targets.filter(id=int(account_id))
+        targets = CloudAccount.objects.filter(provider="Azure", id__in=accessible_ids)
+        if account_id_int:
+            targets = targets.filter(id=account_id_int)
         merged = defaultdict(float)
         component_merged = defaultdict(float)
         rate_limited_accounts = set()
@@ -3048,9 +3474,9 @@ def azure_cloud_cost_dashboard(request):
             )
         actual_top_resources.sort(key=lambda x: x["amount"], reverse=True)
 
-    selected_account_id = int(account_id) if account_id.isdigit() else None
-    selected_account = CloudAccount.objects.filter(id=selected_account_id, provider="Azure").first() if selected_account_id else None
-    accounts = CloudAccount.objects.filter(provider="Azure").order_by("account_name")
+    selected_account_id = account_id_int
+    selected_account = CloudAccount.objects.filter(id=selected_account_id, provider="Azure", id__in=accessible_ids).first() if selected_account_id else None
+    accounts = CloudAccount.objects.filter(provider="Azure", id__in=accessible_ids).order_by("account_name")
     context = {
         "accounts": accounts,
         "selected_account_id": selected_account_id,
@@ -3113,9 +3539,20 @@ def azure_cloud_cost_dashboard(request):
 def oracle_cloud_register(request):
     message = ""
     error = ""
+    accessible_ids = _accessible_cloud_account_ids_for_user(request.user, provider="Oracle")
 
     if request.method == "POST":
         action = (request.POST.get("action") or "").strip()
+        manage_actions = {"register_account", "add_tenancy", "add_compartment", "add_resource", "update_account_credentials", "delete_account"}
+        discovery_actions = {"sync_account"}
+        if action in manage_actions:
+            deny = _deny_if_missing_permission(request, PERM_CLOUD_ACCOUNT_MANAGE)
+            if deny is not None:
+                return deny
+        elif action in discovery_actions:
+            deny = _deny_if_missing_permission(request, PERM_CLOUD_DISCOVERY)
+            if deny is not None:
+                return deny
         try:
             if action == "register_account":
                 account_name = (request.POST.get("account_name") or "").strip()
@@ -3128,7 +3565,7 @@ def oracle_cloud_register(request):
                 oci_private_key_path = (request.POST.get("oci_private_key_path") or "").strip()
                 oci_private_key_content = (request.POST.get("oci_private_key_content") or "").strip()
                 oci_passphrase = (request.POST.get("oci_passphrase") or "").strip()
-                auto_discover = (request.POST.get("auto_discover_oracle") or "1") == "1"
+                auto_discover = (request.POST.get("auto_discover_oracle") or "").strip() == "1"
                 notes = (request.POST.get("notes") or "").strip()
                 if not account_name:
                     raise ValueError("Account Name is required.")
@@ -3165,9 +3602,11 @@ def oracle_cloud_register(request):
                 tenancy_name = (request.POST.get("tenancy_name") or "").strip()
                 tenancy_ocid = (request.POST.get("tenancy_ocid") or "").strip()
                 home_region = (request.POST.get("home_region") or "").strip()
-                auto_discover = (request.POST.get("auto_discover_oracle") or "1") == "1"
+                auto_discover = (request.POST.get("auto_discover_oracle") or "").strip() == "1"
                 if not cloud_account_id or not tenancy_name:
                     raise ValueError("Cloud account and tenancy name are required.")
+                if cloud_account_id not in accessible_ids:
+                    raise ValueError("Cloud account is outside your scope.")
                 acc = CloudAccount.objects.get(id=cloud_account_id, provider="Oracle")
                 tenancy_obj = OracleTenancy.objects.create(
                     cloud_account=acc,
@@ -3230,6 +3669,8 @@ def oracle_cloud_register(request):
                 cloud_account_id = int(request.POST.get("cloud_account_id") or 0)
                 if not cloud_account_id:
                     raise ValueError("Cloud account is required for sync.")
+                if cloud_account_id not in accessible_ids:
+                    raise ValueError("Cloud account is outside your scope.")
                 acc = CloudAccount.objects.get(id=cloud_account_id, provider="Oracle")
                 d = _oracle_auto_discover(acc)
                 message = (
@@ -3240,10 +3681,14 @@ def oracle_cloud_register(request):
                 cloud_account_id = int(request.POST.get("cloud_account_id") or 0)
                 if not cloud_account_id:
                     raise ValueError("Cloud account is required.")
+                if cloud_account_id not in accessible_ids:
+                    raise ValueError("Cloud account is outside your scope.")
                 acc = CloudAccount.objects.get(id=cloud_account_id, provider="Oracle")
                 acc.account_name = (request.POST.get("account_name") or acc.account_name).strip() or acc.account_name
                 acc.tenant_identifier = (request.POST.get("tenant_identifier") or "").strip()
-                acc.region = (request.POST.get("region") or "").strip()
+                posted_region = (request.POST.get("region") or "").strip()
+                if posted_region:
+                    acc.region = posted_region
                 acc.environment = (request.POST.get("environment") or acc.environment).strip()
                 if acc.environment not in {"Production", "UAT", "Development"}:
                     acc.environment = "Development"
@@ -3255,10 +3700,10 @@ def oracle_cloud_register(request):
                 acc.oci_passphrase = (request.POST.get("oci_passphrase") or "").strip()
                 acc.notes = (request.POST.get("notes") or "").strip()
                 acc.is_active = (request.POST.get("is_active") or "1") == "1"
-                acc.auto_discovery_enabled = (request.POST.get("auto_discover_oracle") or "1") == "1"
+                acc.auto_discovery_enabled = (request.POST.get("auto_discover_oracle") or "").strip() == "1"
                 acc.save()
                 message = f"Updated credentials for account '{acc.account_name}'."
-                if (request.POST.get("auto_discover_oracle") or "1") == "1":
+                if (request.POST.get("auto_discover_oracle") or "").strip() == "1":
                     try:
                         d = _oracle_auto_discover(acc)
                         message += (
@@ -3274,6 +3719,8 @@ def oracle_cloud_register(request):
                     raise ValueError("Cloud account is required.")
                 if confirm_text != "DELETE":
                     raise ValueError("Type DELETE to confirm account deletion.")
+                if cloud_account_id not in accessible_ids:
+                    raise ValueError("Cloud account is outside your scope.")
                 acc = CloudAccount.objects.get(id=cloud_account_id, provider="Oracle")
                 tenancies_qs = OracleTenancy.objects.filter(cloud_account=acc)
                 tenancies_count = tenancies_qs.count()
@@ -3289,9 +3736,9 @@ def oracle_cloud_register(request):
         except Exception as ex:
             error = str(ex)
 
-    accounts = CloudAccount.objects.filter(provider="Oracle").order_by("account_name")
-    tenancies = OracleTenancy.objects.select_related("cloud_account").order_by("tenancy_name")
-    compartments = OracleCompartment.objects.select_related("tenancy").order_by("compartment_name")
+    accounts = CloudAccount.objects.filter(provider="Oracle", id__in=accessible_ids).order_by("account_name")
+    tenancies = OracleTenancy.objects.select_related("cloud_account").filter(cloud_account_id__in=accessible_ids).order_by("tenancy_name")
+    compartments = OracleCompartment.objects.select_related("tenancy").filter(tenancy__cloud_account_id__in=accessible_ids).order_by("compartment_name")
 
     context = {
         "message": message,
@@ -3308,13 +3755,18 @@ def oracle_cloud_register(request):
 def oracle_cloud_inventory(request):
     account_id = (request.GET.get("account_id") or "").strip()
     auto_sync = (request.GET.get("auto_sync") or "").strip() == "1"
+    accessible_ids = _accessible_cloud_account_ids_for_user(request.user, provider="Oracle")
+    account_id_int = int(account_id) if account_id.isdigit() else None
+    if account_id_int and account_id_int not in accessible_ids:
+        return HttpResponseForbidden("Insufficient permissions")
     sync_messages = []
     sync_errors = []
-    auto_sync_result = _run_cloud_auto_discovery(
+    auto_sync_result = _run_cloud_auto_discovery_scoped(
         "Oracle",
         _oracle_auto_discover,
+        accessible_account_ids=accessible_ids,
         force=auto_sync,
-        account_id=(int(account_id) if account_id.isdigit() else None),
+        account_id=account_id_int,
     )
     if auto_sync and auto_sync_result["ran"] > 0:
         sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} Oracle account(s).")
@@ -3324,19 +3776,20 @@ def oracle_cloud_inventory(request):
         OracleTenancy.objects
         .select_related("cloud_account")
         .prefetch_related("compartments__resources")
+        .filter(cloud_account_id__in=accessible_ids)
         .order_by("tenancy_name")
     )
     context = {
         "tenancies": tenancies,
         "counts": {
-            "tenancies": OracleTenancy.objects.count(),
-            "compartments": OracleCompartment.objects.count(),
-            "instances": OracleResource.objects.filter(resource_type="instance").count(),
-            "storage": OracleResource.objects.filter(resource_type="storage").count(),
-            "databases": OracleResource.objects.filter(resource_type="database").count(),
-            "networking": OracleResource.objects.filter(resource_type="networking").count(),
-            "object_storage": OracleResource.objects.filter(resource_type="object_storage").count(),
-            "other": OracleResource.objects.filter(resource_type="other").count(),
+            "tenancies": OracleTenancy.objects.filter(cloud_account_id__in=accessible_ids).count(),
+            "compartments": OracleCompartment.objects.filter(tenancy__cloud_account_id__in=accessible_ids).count(),
+            "instances": OracleResource.objects.filter(compartment__tenancy__cloud_account_id__in=accessible_ids, resource_type="instance").count(),
+            "storage": OracleResource.objects.filter(compartment__tenancy__cloud_account_id__in=accessible_ids, resource_type="storage").count(),
+            "databases": OracleResource.objects.filter(compartment__tenancy__cloud_account_id__in=accessible_ids, resource_type="database").count(),
+            "networking": OracleResource.objects.filter(compartment__tenancy__cloud_account_id__in=accessible_ids, resource_type="networking").count(),
+            "object_storage": OracleResource.objects.filter(compartment__tenancy__cloud_account_id__in=accessible_ids, resource_type="object_storage").count(),
+            "other": OracleResource.objects.filter(compartment__tenancy__cloud_account_id__in=accessible_ids, resource_type="other").count(),
         },
         "sync_messages": sync_messages,
         "sync_errors": sync_errors,
@@ -3393,7 +3846,15 @@ def _estimate_oracle_resource_cost_monthly(resource):
     return default_rate, "instance_default_rate"
 
 
-def _fetch_oci_actual_cost_by_service(account, tenancy_ocid, days=30, start_utc=None, end_utc=None):
+def _fetch_oci_actual_cost_by_service(
+    account,
+    tenancy_ocid,
+    days=30,
+    start_utc=None,
+    end_utc=None,
+    group_by=None,
+    filter_dimensions=None,
+):
     try:
         import oci
     except Exception as ex:
@@ -3413,8 +3874,7 @@ def _fetch_oci_actual_cost_by_service(account, tenancy_ocid, days=30, start_utc=
         identity.get_user(config["user"])
     except Exception as ex:
         raise RuntimeError(
-            "OCI authentication check failed before usage API call. "
-            "Verify OCI User OCID, Fingerprint, Private Key, Passphrase, and Tenancy OCID."
+            _format_oci_error(ex, f"OCI authentication check failed before usage API call | {_oci_auth_context(config, account=account)}")
         ) from ex
     models = oci.usage_api.models
     if start_utc is None or end_utc is None:
@@ -3424,14 +3884,33 @@ def _fetch_oci_actual_cost_by_service(account, tenancy_ocid, days=30, start_utc=
         start_utc = start_utc.astimezone(dt_timezone.utc)
         end_utc = end_utc.astimezone(dt_timezone.utc)
 
+    # OCI Usage API requires UTC date-time precision with hh:mm:ss.mmm = 0.
+    start_utc = start_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+    end_utc = end_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+    if end_utc <= start_utc:
+        end_utc = start_utc + timedelta(days=1)
+
+    requested_group_by = list(group_by or ["service", "region"])
+    usage_filter = None
+    if isinstance(filter_dimensions, dict) and filter_dimensions:
+        dimensions = []
+        for k, v in filter_dimensions.items():
+            val = str(v or "").strip()
+            key = str(k or "").strip()
+            if key and val:
+                dimensions.append(models.Dimension(key=key, value=val))
+        if dimensions:
+            usage_filter = models.Filter(operator="AND", dimensions=dimensions)
+
     details = models.RequestSummarizedUsagesDetails(
         tenant_id=tenancy_ocid,
         time_usage_started=start_utc,
         time_usage_ended=end_utc,
-        granularity="TOTAL",
+        # "TOTAL" is not accepted by OCI Usage API; fetch daily and aggregate.
+        granularity="DAILY",
         query_type="COST",
-        # Include all regions in result; no region filter applied.
-        group_by=["service", "region"],
+        group_by=requested_group_by,
+        filter=usage_filter,
         compartment_depth=6,
     )
 
@@ -3446,46 +3925,111 @@ def _fetch_oci_actual_cost_by_service(account, tenancy_ocid, days=30, start_utc=
         if fallback not in region_candidates:
             region_candidates.append(fallback)
 
-    response = None
+    response_items = None
     last_error = None
+    errors_by_region = []
     used_region = None
+
+    def _is_retryable_usage_error(ex):
+        status = getattr(ex, "status", None)
+        msg = str(getattr(ex, "message", ex) or "").lower()
+        return (
+            status in {408, 429, 500, 502, 503, 504}
+            or "timed out" in msg
+            or "bad gateway" in msg
+            or "request endpoint" in msg
+        )
+
+    def _request_usage_items(client_obj, request_details, from_utc, to_utc):
+        try:
+            resp = client_obj.request_summarized_usages(request_details)
+            return list(getattr(resp.data, "items", []) or [])
+        except Exception as first_ex:
+            # Large windows can timeout/transiently fail; fallback to day-wise chunks.
+            if not _is_retryable_usage_error(first_ex):
+                raise
+            items = []
+            cursor = from_utc
+            while cursor < to_utc:
+                next_cursor = min(cursor + timedelta(days=1), to_utc)
+                chunk_details = models.RequestSummarizedUsagesDetails(
+                    tenant_id=tenancy_ocid,
+                    time_usage_started=cursor,
+                    time_usage_ended=next_cursor,
+                    granularity="DAILY",
+                    query_type="COST",
+                    group_by=requested_group_by,
+                    filter=usage_filter,
+                    compartment_depth=6,
+                )
+                chunk_resp = client_obj.request_summarized_usages(chunk_details)
+                items.extend(list(getattr(chunk_resp.data, "items", []) or []))
+                cursor = next_cursor
+            return items
+
     for endpoint_region in region_candidates:
         try:
             config_for_usage = dict(config)
             config_for_usage["region"] = endpoint_region
-            client = oci.usage_api.UsageapiClient(config_for_usage)
-            response = client.request_summarized_usages(details)
+            connect_timeout = float(os.getenv("ACTMON_OCI_USAGE_CONNECT_TIMEOUT_SEC", "10"))
+            read_timeout = float(os.getenv("ACTMON_OCI_USAGE_READ_TIMEOUT_SEC", "120"))
+            client = oci.usage_api.UsageapiClient(config_for_usage, timeout=(connect_timeout, read_timeout))
+            response_items = _request_usage_items(client, details, start_utc, end_utc)
             used_region = endpoint_region
             break
         except Exception as ex:
             last_error = ex
+            errors_by_region.append((endpoint_region, ex))
             continue
-    if response is None:
+    if response_items is None:
         msg = str(last_error or "")
-        if "NotAuthenticated" in msg or "status': 401" in msg or "status: 401" in msg:
+        # Prefer the configured-region error for root-cause clarity.
+        primary_error = None
+        for region_name, ex in errors_by_region:
+            if region_name == config.get("region"):
+                primary_error = ex
+                break
+        if primary_error is None:
+            primary_error = last_error
+        if primary_error is not None:
+            pmsg = str(primary_error)
+            if "NotAuthenticated" in pmsg or "status': 401" in pmsg or "status: 401" in pmsg:
+                raise RuntimeError(
+                    _format_oci_error(primary_error, f"OCI Usage API auth failed | {_oci_auth_context(config, account=account)}")
+                ) from primary_error
             raise RuntimeError(
-                "OCI Usage API auth failed (401 NotAuthenticated). "
-                "Most common causes: wrong fingerprint, wrong private key for that fingerprint, "
-                "encrypted key without passphrase, malformed key content, or mismatched tenancy/user OCID."
-            ) from last_error
+                f"OCI Usage API failed in primary region '{config.get('region') or '-'}': {primary_error}"
+            ) from primary_error
         raise RuntimeError(f"Usage API call failed across regions {region_candidates}: {msg}") from last_error
-    items = list(getattr(response.data, "items", []) or [])
+    items = response_items
 
     rows = []
     total = 0.0
     currency = "USD"
+    field_map = {
+        "service": "service",
+        "region": "region",
+        "compartmentId": "compartment_id",
+        "compartmentPath": "compartment_path",
+        "compartmentName": "compartment_name",
+        "resourceId": "resource_id",
+        "tenantName": "tenant_name",
+    }
     for it in items:
         amount = float(getattr(it, "computed_amount", 0) or 0)
         total += amount
-        service = getattr(it, "service", None) or "Unknown Service"
-        usage_region = getattr(it, "region", None) or "Unknown Region"
         currency = getattr(it, "currency", None) or currency
-        rows.append({
-            "service": service,
-            "region": usage_region,
-            "amount": amount,
-            "currency": currency,
-        })
+        row = {"amount": amount, "currency": currency}
+        for gb in requested_group_by:
+            attr = field_map.get(gb)
+            if attr:
+                row[attr] = getattr(it, attr, None)
+        # Common fields used by callers.
+        row["service"] = row.get("service") or getattr(it, "service", None) or "Unknown Service"
+        row["region"] = row.get("region") or getattr(it, "region", None) or "Unknown Region"
+        row["compartment_path"] = row.get("compartment_path") or getattr(it, "compartment_path", None) or "-"
+        row["resource_id"] = row.get("resource_id") or getattr(it, "resource_id", None) or "-"
+        rows.append(row)
     rows.sort(key=lambda x: x["amount"], reverse=True)
     return {
         "rows": rows,
@@ -3502,7 +4046,7 @@ def _resolve_cost_window(period_key):
     today = now.date()
 
     def day_start(d):
-        return timezone.make_aware(datetime.combine(d, time.min), timezone.get_current_timezone()).astimezone(dt_timezone.utc)
+        return timezone.make_aware(datetime.combine(d, dt_time.min), timezone.get_current_timezone()).astimezone(dt_timezone.utc)
 
     if period_key == "this_week":
         week_start = today - timedelta(days=today.weekday())
@@ -3595,9 +4139,11 @@ def oracle_cloud_cost_dashboard(request):
     tenancy_id = (request.GET.get("tenancy_id") or "").strip()
     compartment_id = (request.GET.get("compartment_id") or "").strip()
     selected_region = (request.GET.get("region") or "").strip()
+    selected_actual_service = (request.GET.get("actual_service") or "").strip()
     auto_sync = (request.GET.get("auto_sync") or "").strip() == "1"
-    # Earlier behavior: use estimated model by default; actual cost only when explicitly requested.
-    actual_cost = (request.GET.get("actual_cost") or "").strip() == "1"
+    # Default to OCI real cost (Usage API). Allow explicit opt-out with actual_cost=0.
+    actual_cost_requested = (request.GET.get("actual_cost") or "1").strip() != "0"
+    actual_cost_applied = False
     period_key = (request.GET.get("cost_period") or "last_30_days").strip()
     table_type = (request.GET.get("table_type") or "all").strip().lower()
     table_state = (request.GET.get("table_state") or "all").strip().lower()
@@ -3606,12 +4152,16 @@ def oracle_cloud_cost_dashboard(request):
     cost_days = cost_window["days"]
 
     account_id = (request.GET.get("account_id") or "").strip()
+    accessible_ids = _accessible_cloud_account_ids_for_user(request.user, provider="Oracle")
+    if account_id.isdigit() and int(account_id) not in accessible_ids:
+        return HttpResponseForbidden("Insufficient permissions")
     sync_messages = []
     sync_errors = []
     if auto_sync:
-        auto_sync_result = _run_cloud_auto_discovery(
+        auto_sync_result = _run_cloud_auto_discovery_scoped(
             "Oracle",
             _oracle_auto_discover,
+            accessible_account_ids=accessible_ids,
             force=True,
             account_id=(int(account_id) if account_id.isdigit() else None),
         )
@@ -3621,7 +4171,7 @@ def oracle_cloud_cost_dashboard(request):
 
     resources_qs = OracleResource.objects.select_related(
         "compartment", "compartment__tenancy", "compartment__tenancy__cloud_account"
-    ).all()
+    ).filter(compartment__tenancy__cloud_account_id__in=accessible_ids)
     if tenancy_id.isdigit():
         resources_qs = resources_qs.filter(compartment__tenancy_id=int(tenancy_id))
     if compartment_id.isdigit():
@@ -3786,11 +4336,11 @@ def oracle_cloud_cost_dashboard(request):
             f"{len(running_zero_cost_rows)} running instance(s) estimated at $0.00/month. Verify pricing metadata for accuracy."
         )
 
-    tenancies = OracleTenancy.objects.order_by("tenancy_name")
+    tenancies = OracleTenancy.objects.filter(cloud_account_id__in=accessible_ids).order_by("tenancy_name")
     compartments = OracleCompartment.objects.order_by("compartment_name")
     selected_tenancy_id = int(tenancy_id) if tenancy_id.isdigit() else None
     selected_compartment_id = int(compartment_id) if compartment_id.isdigit() else None
-    selected_tenancy = OracleTenancy.objects.filter(id=selected_tenancy_id).first() if selected_tenancy_id else None
+    selected_tenancy = OracleTenancy.objects.filter(id=selected_tenancy_id, cloud_account_id__in=accessible_ids).first() if selected_tenancy_id else None
     selected_compartment = OracleCompartment.objects.filter(id=selected_compartment_id).first() if selected_compartment_id else None
     if selected_tenancy_id:
         compartments = compartments.filter(tenancy_id=selected_tenancy_id)
@@ -3800,16 +4350,25 @@ def oracle_cloud_cost_dashboard(request):
     actual_cost_currency = "USD"
     actual_cost_window = ""
     actual_cost_errors = []
-    if actual_cost:
+    actual_tenancy_rows = []
+    actual_region_rows = []
+    actual_service_resource_rows = []
+    if actual_cost_requested:
         tenancy_targets = OracleTenancy.objects.none()
         if selected_tenancy_id:
-            tenancy_targets = OracleTenancy.objects.filter(id=selected_tenancy_id).select_related("cloud_account")
+            tenancy_targets = OracleTenancy.objects.filter(id=selected_tenancy_id, cloud_account_id__in=accessible_ids).select_related("cloud_account")
         else:
-            tenancy_targets = OracleTenancy.objects.select_related("cloud_account")
+            tenancy_targets = OracleTenancy.objects.filter(cloud_account_id__in=accessible_ids).select_related("cloud_account")
+        tenancy_targets = list(tenancy_targets)
+        if not tenancy_targets:
+            actual_cost_errors.append("No Oracle tenancy found for this scope. Showing estimated inventory model.")
         merged_by_service = defaultdict(float)
+        merged_by_region = defaultdict(float)
+        merged_by_tenancy = defaultdict(float)
         window_start = None
         window_end = None
         endpoint_region_used = "-"
+        successful_tenancies = 0
         for t in tenancy_targets:
             try:
                 result = _fetch_oci_actual_cost_by_service(
@@ -3824,13 +4383,18 @@ def oracle_cloud_cost_dashboard(request):
                     if selected_region_key and row_region.lower() != selected_region_key:
                         continue
                     key = f"{row['service']}|{row_region}"
-                    merged_by_service[key] += float(row["amount"] or 0)
+                    amount = float(row["amount"] or 0)
+                    merged_by_service[key] += amount
+                    merged_by_region[row_region] += amount
+                    merged_by_tenancy[(t.id, t.tenancy_name)] += amount
                 actual_cost_currency = result.get("currency") or actual_cost_currency
                 window_start = result.get("start")
                 window_end = result.get("end")
                 endpoint_region_used = result.get("endpoint_region") or endpoint_region_used
+                successful_tenancies += 1
             except Exception as ex:
                 actual_cost_errors.append(f"{t.tenancy_name}: {ex}")
+        actual_cost_applied = successful_tenancies > 0
         actual_cost_rows = sorted(
             [
                 {
@@ -3844,25 +4408,99 @@ def oracle_cloud_cost_dashboard(request):
             key=lambda x: x["amount"],
             reverse=True
         )
-        actual_cost_total = sum(r["amount"] for r in actual_cost_rows)
-        if window_start and window_end:
+        actual_cost_total = sum(r["amount"] for r in actual_cost_rows) if actual_cost_applied else None
+        tenancy_cost_map = {k[0]: float(v) for k, v in merged_by_tenancy.items()}
+        actual_tenancy_rows = []
+        for t in tenancies:
+            period_cost_val = tenancy_cost_map.get(int(t.id), 0.0)
+            actual_tenancy_rows.append(
+                {
+                    "id": int(t.id),
+                    "name": t.tenancy_name,
+                    "period_cost": period_cost_val,
+                    "monthly_cost": (period_cost_val / max(float(cost_days), 1.0)) * 30.0,
+                }
+            )
+        actual_tenancy_rows.sort(key=lambda x: (x["period_cost"], x["name"]), reverse=True)
+        actual_region_rows = sorted(
+            [
+                {
+                    "name": region_name,
+                    "period_cost": value,
+                    "monthly_cost": (value / max(float(cost_days), 1.0)) * 30.0,
+                }
+                for region_name, value in merged_by_region.items()
+            ],
+            key=lambda x: x["period_cost"],
+            reverse=True,
+        )
+        if actual_cost_applied and window_start and window_end:
             actual_cost_window = (
                 f"{local_label(window_start, '%Y-%m-%d')} to {local_label(window_end, '%Y-%m-%d')} "
                 f"(all usage regions, endpoint used: {endpoint_region_used})"
             )
 
-        actual_by_type = defaultdict(float)
-        for row in actual_cost_rows:
-            actual_by_type[_actual_cost_type_for_service("oracle", row.get("service"))] += float(row.get("amount") or 0.0)
-        period_total = float(actual_cost_total or 0.0)
-        period_instance = float(actual_by_type.get("instance") or 0.0)
-        period_storage = float(actual_by_type.get("storage") or 0.0)
-        period_database = float(actual_by_type.get("database") or 0.0)
-        period_networking = float(actual_by_type.get("networking") or 0.0)
-        period_object_storage = float(actual_by_type.get("object_storage") or 0.0)
-        period_other = float(actual_by_type.get("other") or 0.0)
-        total_monthly = (period_total / max(float(cost_days), 1.0)) * 30.0
-        annual_run_rate = total_monthly * 12.0
+        if actual_cost_applied:
+            actual_by_type = defaultdict(float)
+            for row in actual_cost_rows:
+                actual_by_type[_actual_cost_type_for_service("oracle", row.get("service"))] += float(row.get("amount") or 0.0)
+            period_total = float(actual_cost_total or 0.0)
+            period_instance = float(actual_by_type.get("instance") or 0.0)
+            period_storage = float(actual_by_type.get("storage") or 0.0)
+            period_database = float(actual_by_type.get("database") or 0.0)
+            period_networking = float(actual_by_type.get("networking") or 0.0)
+            period_object_storage = float(actual_by_type.get("object_storage") or 0.0)
+            period_other = float(actual_by_type.get("other") or 0.0)
+            total_monthly = (period_total / max(float(cost_days), 1.0)) * 30.0
+            annual_run_rate = total_monthly * 12.0
+            top_tenancies = actual_tenancy_rows[:12]
+            top_regions = actual_region_rows
+            by_type = defaultdict(float, actual_by_type)
+        elif not actual_cost_errors:
+            actual_cost_errors.append("OCI real cost API returned no successful tenancy response. Showing estimated inventory model.")
+
+        if actual_cost_applied and selected_tenancy_id and selected_region and selected_actual_service:
+            merged_by_resource = defaultdict(float)
+            tenancy_resource_qs = OracleResource.objects.select_related("compartment", "compartment__tenancy")
+            if selected_tenancy_id:
+                tenancy_resource_qs = tenancy_resource_qs.filter(compartment__tenancy_id=selected_tenancy_id)
+            tenancy_resource_map = {str(r.resource_ocid or ""): r for r in tenancy_resource_qs}
+            for t in tenancy_targets:
+                try:
+                    rresult = _fetch_oci_actual_cost_by_service(
+                        t.cloud_account,
+                        t.tenancy_ocid,
+                        days=cost_days,
+                        start_utc=cost_window["start_utc"],
+                        end_utc=cost_window["end_utc"],
+                        group_by=["service", "resourceId", "region"],
+                        filter_dimensions={"region": selected_region},
+                    )
+                    for row in rresult["rows"]:
+                        rgn = str(row.get("region") or "").strip().lower()
+                        if rgn and rgn != selected_region_key:
+                            continue
+                        svc = str(row.get("service") or "Unknown Service")
+                        if svc.lower() != selected_actual_service.lower():
+                            continue
+                        rid = str(row.get("resource_id") or "-")
+                        merged_by_resource[(rid, svc)] += float(row.get("amount") or 0.0)
+                except Exception as ex:
+                    actual_cost_errors.append(f"{t.tenancy_name} service drilldown: {ex}")
+
+            for (rid, svc), value in sorted(merged_by_resource.items(), key=lambda kv: kv[1], reverse=True):
+                mapped = tenancy_resource_map.get(rid)
+                actual_service_resource_rows.append(
+                    {
+                        "resource_id": rid,
+                        "resource_name": (mapped.resource_name if mapped else rid),
+                        "resource_type": (mapped.resource_type if mapped else _actual_cost_type_for_service("oracle", svc)),
+                        "state": (mapped.lifecycle_state if mapped else "-"),
+                        "service": svc,
+                        "period_cost": value,
+                        "monthly_cost": (value / max(float(cost_days), 1.0)) * 30.0,
+                    }
+                )
 
     # AI-style forecasting and optimization heuristics for Oracle scope
     category_rows = sorted(
@@ -3871,7 +4509,7 @@ def oracle_cloud_cost_dashboard(request):
         reverse=True
     )
     base_period_cost = period_total
-    if actual_cost_total is not None and actual_cost_total > 0:
+    if actual_cost_applied and actual_cost_total is not None:
         base_period_cost = float(actual_cost_total)
     daily_cost = base_period_cost / max(float(cost_days), 1.0)
     normalized_monthly_cost = daily_cost * 30.0
@@ -4047,7 +4685,9 @@ def oracle_cloud_cost_dashboard(request):
         "no_discovery_data": len(resource_rows) == 0,
         "sync_messages": sync_messages,
         "sync_errors": sync_errors,
-        "actual_cost": actual_cost,
+        "actual_cost_requested": actual_cost_requested,
+        "actual_cost_applied": actual_cost_applied,
+        "actual_cost": actual_cost_applied,
         "cost_days": cost_days,
         "cost_period_key": cost_window["key"],
         "cost_period_label": cost_window["label"],
@@ -4056,7 +4696,15 @@ def oracle_cloud_cost_dashboard(request):
         "actual_cost_currency": actual_cost_currency,
         "actual_cost_window": actual_cost_window,
         "actual_cost_errors": actual_cost_errors,
-        "cost_basis_label": "Actual OCI Cost Management" if actual_cost else "Estimated Inventory Model",
+        "actual_tenancy_rows": actual_tenancy_rows,
+        "actual_region_rows": actual_region_rows,
+        "actual_service_resource_rows": actual_service_resource_rows,
+        "selected_actual_service": selected_actual_service,
+        "cost_basis_label": (
+            "Actual OCI Cost Management"
+            if actual_cost_applied
+            else ("Estimated Inventory Model (Actual OCI unavailable)" if actual_cost_requested else "Estimated Inventory Model")
+        ),
     }
     return render(request, "oracle_cloud_cost.html", context)
 
@@ -4476,8 +5124,19 @@ def _fetch_aws_actual_cost_by_resource(account, start_utc, end_utc, region_filte
 def aws_cloud_register(request):
     message = ""
     error = ""
+    accessible_ids = _accessible_cloud_account_ids_for_user(request.user, provider="AWS")
     if request.method == "POST":
         action = (request.POST.get("action") or "").strip()
+        manage_actions = {"register_account", "update_account_credentials", "delete_account"}
+        discovery_actions = {"sync_account"}
+        if action in manage_actions:
+            deny = _deny_if_missing_permission(request, PERM_CLOUD_ACCOUNT_MANAGE)
+            if deny is not None:
+                return deny
+        elif action in discovery_actions:
+            deny = _deny_if_missing_permission(request, PERM_CLOUD_DISCOVERY)
+            if deny is not None:
+                return deny
         try:
             if action == "register_account":
                 account_name = (request.POST.get("account_name") or "").strip()
@@ -4518,6 +5177,8 @@ def aws_cloud_register(request):
                 cloud_account_id = int(request.POST.get("cloud_account_id") or 0)
                 if not cloud_account_id:
                     raise ValueError("Cloud account is required for sync.")
+                if cloud_account_id not in accessible_ids:
+                    raise ValueError("Cloud account is outside your scope.")
                 acc = CloudAccount.objects.get(id=cloud_account_id, provider="AWS")
                 d = _aws_auto_discover(acc)
                 message = (
@@ -4528,6 +5189,8 @@ def aws_cloud_register(request):
                 cloud_account_id = int(request.POST.get("cloud_account_id") or 0)
                 if not cloud_account_id:
                     raise ValueError("Cloud account is required.")
+                if cloud_account_id not in accessible_ids:
+                    raise ValueError("Cloud account is outside your scope.")
                 acc = CloudAccount.objects.get(id=cloud_account_id, provider="AWS")
                 acc.account_name = (request.POST.get("account_name") or acc.account_name).strip() or acc.account_name
                 acc.region = (request.POST.get("region") or acc.region or "us-east-1").strip()
@@ -4557,6 +5220,8 @@ def aws_cloud_register(request):
                     raise ValueError("Cloud account is required.")
                 if confirm_text != "DELETE":
                     raise ValueError("Type DELETE to confirm account deletion.")
+                if cloud_account_id not in accessible_ids:
+                    raise ValueError("Cloud account is outside your scope.")
                 acc = CloudAccount.objects.get(id=cloud_account_id, provider="AWS")
                 resources_count = AwsResource.objects.filter(cloud_account=acc).count()
                 account_name = acc.account_name
@@ -4565,7 +5230,7 @@ def aws_cloud_register(request):
         except Exception as ex:
             error = str(ex)
 
-    accounts = CloudAccount.objects.filter(provider="AWS").order_by("account_name")
+    accounts = CloudAccount.objects.filter(provider="AWS", id__in=accessible_ids).order_by("account_name")
     context = {"message": message, "error": error, "accounts": accounts}
     return render(request, "aws_cloud_register.html", context)
 
@@ -4575,32 +5240,37 @@ def aws_cloud_register(request):
 def aws_cloud_inventory(request):
     account_id = (request.GET.get("account_id") or "").strip()
     auto_sync = (request.GET.get("auto_sync") or "").strip() == "1"
+    accessible_ids = _accessible_cloud_account_ids_for_user(request.user, provider="AWS")
+    account_id_int = int(account_id) if account_id.isdigit() else None
+    if account_id_int and account_id_int not in accessible_ids:
+        return HttpResponseForbidden("Insufficient permissions")
     sync_messages = []
     sync_errors = []
-    auto_sync_result = _run_cloud_auto_discovery(
+    auto_sync_result = _run_cloud_auto_discovery_scoped(
         "AWS",
         _aws_auto_discover,
+        accessible_account_ids=accessible_ids,
         force=auto_sync,
-        account_id=(int(account_id) if account_id.isdigit() else None),
+        account_id=account_id_int,
     )
     if auto_sync and auto_sync_result["ran"] > 0:
         sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} AWS account(s).")
     sync_errors.extend(auto_sync_result["errors"])
 
-    accounts = CloudAccount.objects.filter(provider="AWS").order_by("account_name")
-    resources = AwsResource.objects.select_related("cloud_account").order_by("cloud_account__account_name", "region", "resource_type", "resource_name")
+    accounts = CloudAccount.objects.filter(provider="AWS", id__in=accessible_ids).order_by("account_name")
+    resources = AwsResource.objects.select_related("cloud_account").filter(cloud_account_id__in=accessible_ids).order_by("cloud_account__account_name", "region", "resource_type", "resource_name")
     context = {
         "accounts": accounts,
         "resources": resources,
         "counts": {
             "accounts": accounts.count(),
-            "regions": AwsResource.objects.values("region").distinct().count(),
-            "instances": AwsResource.objects.filter(resource_type="instance").count(),
-            "storage": AwsResource.objects.filter(resource_type="storage").count(),
-            "databases": AwsResource.objects.filter(resource_type="database").count(),
-            "networking": AwsResource.objects.filter(resource_type="networking").count(),
-            "object_storage": AwsResource.objects.filter(resource_type="object_storage").count(),
-            "other": AwsResource.objects.filter(resource_type="other").count(),
+            "regions": AwsResource.objects.filter(cloud_account_id__in=accessible_ids).values("region").distinct().count(),
+            "instances": AwsResource.objects.filter(cloud_account_id__in=accessible_ids, resource_type="instance").count(),
+            "storage": AwsResource.objects.filter(cloud_account_id__in=accessible_ids, resource_type="storage").count(),
+            "databases": AwsResource.objects.filter(cloud_account_id__in=accessible_ids, resource_type="database").count(),
+            "networking": AwsResource.objects.filter(cloud_account_id__in=accessible_ids, resource_type="networking").count(),
+            "object_storage": AwsResource.objects.filter(cloud_account_id__in=accessible_ids, resource_type="object_storage").count(),
+            "other": AwsResource.objects.filter(cloud_account_id__in=accessible_ids, resource_type="other").count(),
         },
         "sync_messages": sync_messages,
         "sync_errors": sync_errors,
@@ -4614,6 +5284,10 @@ def aws_cloud_cost_dashboard(request):
     account_id = (request.GET.get("account_id") or "").strip()
     selected_region = (request.GET.get("region") or "").strip()
     auto_sync = (request.GET.get("auto_sync") or "").strip() == "1"
+    accessible_ids = _accessible_cloud_account_ids_for_user(request.user, provider="AWS")
+    account_id_int = int(account_id) if account_id.isdigit() else None
+    if account_id_int and account_id_int not in accessible_ids:
+        return HttpResponseForbidden("Insufficient permissions")
     actual_cost = (request.GET.get("actual_cost") or "").strip() == "1"
     period_key = (request.GET.get("cost_period") or "last_30_days").strip()
     cost_window = _resolve_cost_window(period_key)
@@ -4635,19 +5309,20 @@ def aws_cloud_cost_dashboard(request):
     sync_messages = []
     sync_errors = []
     if auto_sync:
-        auto_sync_result = _run_cloud_auto_discovery(
+        auto_sync_result = _run_cloud_auto_discovery_scoped(
             "AWS",
             _aws_auto_discover,
+            accessible_account_ids=accessible_ids,
             force=True,
-            account_id=(int(account_id) if account_id.isdigit() else None),
+            account_id=account_id_int,
         )
         if auto_sync_result["ran"] > 0:
             sync_messages.append(f"Auto-discovery completed for {auto_sync_result['ran']} AWS account(s).")
         sync_errors = list(auto_sync_result["errors"])
 
-    resources_qs = AwsResource.objects.select_related("cloud_account").all()
-    if account_id.isdigit():
-        resources_qs = resources_qs.filter(cloud_account_id=int(account_id))
+    resources_qs = AwsResource.objects.select_related("cloud_account").filter(cloud_account_id__in=accessible_ids)
+    if account_id_int:
+        resources_qs = resources_qs.filter(cloud_account_id=account_id_int)
     if selected_region:
         resources_qs = resources_qs.filter(region__iexact=selected_region)
 
@@ -4735,9 +5410,9 @@ def aws_cloud_cost_dashboard(request):
     actual_component_rows = []
     actual_component_errors = []
     if actual_cost:
-        targets = CloudAccount.objects.filter(provider="AWS")
-        if account_id.isdigit():
-            targets = targets.filter(id=int(account_id))
+        targets = CloudAccount.objects.filter(provider="AWS", id__in=accessible_ids)
+        if account_id_int:
+            targets = targets.filter(id=account_id_int)
         merged = defaultdict(float)
         merged_component = defaultdict(float)
         for acc in targets:
@@ -4900,9 +5575,9 @@ def aws_cloud_cost_dashboard(request):
             "possible_reduction_pct": 8 if r.resource_type in {"instance", "database"} else 12,
         })
 
-    selected_account_id = int(account_id) if account_id.isdigit() else None
-    selected_account = CloudAccount.objects.filter(id=selected_account_id, provider="AWS").first() if selected_account_id else None
-    accounts = CloudAccount.objects.filter(provider="AWS").order_by("account_name")
+    selected_account_id = account_id_int
+    selected_account = CloudAccount.objects.filter(id=selected_account_id, provider="AWS", id__in=accessible_ids).first() if selected_account_id else None
+    accounts = CloudAccount.objects.filter(provider="AWS", id__in=accessible_ids).order_by("account_name")
     context = {
         "accounts": accounts,
         "selected_account_id": selected_account_id,
@@ -4963,7 +5638,8 @@ def sqlserver_dashboard(request):
     hours = int(request.GET.get('hours', 24))
     start_time, end_time = get_time_range(hours)
 
-    agents_qs = Agent.objects.filter(db_type="SQLServer").order_by('agent_name')
+    accessible_names = _accessible_agent_names_for_user(request.user)
+    agents_qs = Agent.objects.filter(db_type="SQLServer", agent_name__in=accessible_names).order_by('agent_name')
     metrics = AgentMetric.objects.filter(
         agent_name__in=agents_qs.values_list('agent_name', flat=True),
         timestamp__range=[start_time, end_time]
@@ -5036,6 +5712,9 @@ def sqlserver_dashboard(request):
 @login_required(login_url='login')
 @role_required(["Admin", "Operator", "Viewer"])
 def sqlserver_agent_detail(request, agent_name):
+    deny = _deny_if_no_agent_access(request, agent_name)
+    if deny is not None:
+        return deny
     hours = int(request.GET.get('hours', 24))
     start_time, end_time = get_time_range(hours)
 
@@ -5212,7 +5891,8 @@ def status_breakdown(request, level):
     agent_status_filter = request.GET.get('agent_status', '').strip().lower()
     instance_type_filter = request.GET.get('instance_type', '').strip()
 
-    agents_qs = Agent.objects.all().order_by('agent_name')
+    accessible_names = _accessible_agent_names_for_user(request.user)
+    agents_qs = Agent.objects.filter(agent_name__in=accessible_names).order_by('agent_name')
     if env_filter:
         agents_qs = agents_qs.filter(environment=env_filter)
     if os_filter:
@@ -5286,6 +5966,9 @@ def status_breakdown(request, level):
 @role_required(["Admin", "Operator", "Viewer"])
 def agent_detail(request, agent_name):
     """Drill-down view for specific agent"""
+    deny = _deny_if_no_agent_access(request, agent_name)
+    if deny is not None:
+        return deny
     hours = int(request.GET.get('hours', 24))
     start_time, end_time = get_time_range(hours)
     
@@ -6154,6 +6837,9 @@ def agent_detail(request, agent_name):
 @login_required(login_url='login')
 @role_required(["Admin", "Operator", "Viewer"])
 def agent_time_drilldown(request, agent_name):
+    deny = _deny_if_no_agent_access(request, agent_name)
+    if deny is not None:
+        return deny
     at = request.GET.get('at')
     metric_id = request.GET.get('metric_id')
     metric = request.GET.get('metric', 'db_cpu')
@@ -6356,11 +7042,18 @@ def issue_analysis(request):
     
     start_time, end_time = get_time_range(hours)
     
+    accessible_names = _accessible_agent_names_for_user(request.user)
+
     # Base query
-    metrics_qs = AgentMetric.objects.filter(timestamp__range=[start_time, end_time]).order_by('-timestamp')
+    metrics_qs = AgentMetric.objects.filter(
+        timestamp__range=[start_time, end_time],
+        agent_name__in=accessible_names,
+    ).order_by('-timestamp')
     
     # Filter by agent if specified
     if agent_name:
+        if agent_name not in accessible_names:
+            return HttpResponseForbidden("Insufficient permissions")
         metrics_qs = metrics_qs.filter(agent_name=agent_name)
     
     # Get problematic metrics based on issue type
@@ -6379,11 +7072,16 @@ def issue_analysis(request):
         problematic = metrics_qs.filter(logical_reads__gt=100000000).order_by('-logical_reads')[:30]
         title = 'High Logical Reads Analysis'
     elif issue_type == 'elapsed':
-        elapsed_qs = SqlPerformanceMetric.objects.filter(timestamp__range=[start_time, end_time])
+        elapsed_qs = SqlPerformanceMetric.objects.filter(
+            timestamp__range=[start_time, end_time],
+            agent_name__in=accessible_names,
+        )
         if agent_name:
             elapsed_qs = elapsed_qs.filter(agent_name=agent_name)
         problematic = AgentMetric.objects.filter(
             timestamp__in=elapsed_qs.filter(elapsed_time_delta__gt=5000000).values('timestamp')
+        ).filter(
+            agent_name__in=accessible_names
         ).order_by('-timestamp')[:30]
         title = 'High Elapsed Time Analysis'
     else:
@@ -6394,11 +7092,11 @@ def issue_analysis(request):
         title = 'Critical Performance Events'
     
     # Get agents for filter
-    agents_qs = AgentMetric.objects.values('agent_name').distinct()
+    agents_qs = AgentMetric.objects.filter(agent_name__in=accessible_names).values('agent_name').distinct()
     agents = [a['agent_name'] for a in agents_qs]
 
     # Wait event summary for drill-down
-    wait_event_qs = WaitSqlSample.objects.filter(timestamp__range=[start_time, end_time])
+    wait_event_qs = WaitSqlSample.objects.filter(timestamp__range=[start_time, end_time], agent_name__in=accessible_names)
     if agent_name:
         wait_event_qs = wait_event_qs.filter(agent_name=agent_name)
     top_wait_events = wait_event_qs.values('event').annotate(
@@ -6444,21 +7142,31 @@ def root_cause_detail(request):
     event_name = request.GET.get('event')
     at = request.GET.get('at')
 
+    accessible_names = _accessible_agent_names_for_user(request.user)
+    if agent_name and agent_name not in accessible_names:
+        return HttpResponseForbidden("Insufficient permissions")
+
     try:
         center_time = datetime.fromisoformat(at) if at else None
     except ValueError:
         center_time = None
 
     if center_time is None:
-        latest_wait = WaitSqlSample.objects.order_by('-timestamp').first()
-        latest_sql = SqlPerformanceMetric.objects.order_by('-timestamp').first()
+        latest_wait = WaitSqlSample.objects.filter(agent_name__in=accessible_names).order_by('-timestamp').first()
+        latest_sql = SqlPerformanceMetric.objects.filter(agent_name__in=accessible_names).order_by('-timestamp').first()
         center_time = (latest_wait.timestamp if latest_wait else None) or (latest_sql.timestamp if latest_sql else None) or datetime.now()
 
     window_start = center_time - timedelta(minutes=5)
     window_end = center_time + timedelta(minutes=5)
 
-    sql_qs = SqlPerformanceMetric.objects.filter(timestamp__range=[window_start, window_end])
-    wait_sql_qs = WaitSqlSample.objects.filter(timestamp__range=[window_start, window_end])
+    sql_qs = SqlPerformanceMetric.objects.filter(
+        timestamp__range=[window_start, window_end],
+        agent_name__in=accessible_names,
+    )
+    wait_sql_qs = WaitSqlSample.objects.filter(
+        timestamp__range=[window_start, window_end],
+        agent_name__in=accessible_names,
+    )
 
     if agent_name:
         sql_qs = sql_qs.filter(agent_name=agent_name)
@@ -6528,12 +7236,16 @@ def root_cause_detail(request):
 @role_required(["Admin", "Operator", "Viewer"])
 def sql_detail(request, sql_id):
     agent_name = request.GET.get('agent')
+    accessible_names = _accessible_agent_names_for_user(request.user)
+    if agent_name and agent_name not in accessible_names:
+        return HttpResponseForbidden("Insufficient permissions")
     hours = int(request.GET.get('hours', 24))
     start_time, end_time = get_time_range(hours)
 
     sql_qs = SqlPerformanceMetric.objects.filter(
         sql_id=sql_id,
-        timestamp__range=[start_time, end_time]
+        timestamp__range=[start_time, end_time],
+        agent_name__in=accessible_names,
     ).order_by('-timestamp')
     if agent_name:
         sql_qs = sql_qs.filter(agent_name=agent_name)
@@ -6570,7 +7282,8 @@ def sql_detail(request, sql_id):
     # Wait profile for this SQL in selected range
     wait_qs = WaitSqlSample.objects.filter(
         sql_id=sql_id,
-        timestamp__range=[start_time, end_time]
+        timestamp__range=[start_time, end_time],
+        agent_name__in=accessible_names,
     )
     if agent_name:
         wait_qs = wait_qs.filter(agent_name=agent_name)
@@ -6732,7 +7445,8 @@ def sql_detail(request, sql_id):
         peer_sql = list(
             SqlPerformanceMetric.objects.filter(
                 module=module_name,
-                timestamp__range=[start_time, end_time]
+                timestamp__range=[start_time, end_time],
+                agent_name__in=accessible_names,
             )
             .exclude(sql_id=sql_id)
             .values('sql_id')
@@ -6786,6 +7500,9 @@ def sql_detail(request, sql_id):
 @login_required(login_url='login')
 @role_required(["Admin", "Operator", "Viewer"])
 def generate_rca_report(request, agent_name):
+    deny = _deny_if_no_agent_access(request, agent_name)
+    if deny is not None:
+        return deny
     tz = timezone.get_current_timezone()
     default_end = timezone.now()
     default_start = default_end - timedelta(hours=6)
@@ -7260,7 +7977,8 @@ def logout_view(request):
 @login_required(login_url='login')
 @role_required(["Admin", "Operator", "Viewer"])
 def notifications_view(request):
-    rows = WebNotification.objects.select_related("agent").all()[:200]
+    accessible_names = _accessible_agent_names_for_user(request.user)
+    rows = WebNotification.objects.select_related("agent").filter(agent__agent_name__in=accessible_names)[:200]
     context = {"rows": rows}
     return render(request, "notifications.html", context)
 
@@ -7268,6 +7986,9 @@ def notifications_view(request):
 @login_required(login_url='login')
 @role_required(["Admin", "Operator", "Viewer"])
 def export_agent_csv(request, agent_name):
+    deny = _deny_if_no_agent_access(request, agent_name)
+    if deny is not None:
+        return deny
     hours = int(request.GET.get("hours", 24))
     start_time, end_time = get_time_range(hours)
     rows = AgentMetric.objects.filter(agent_name=agent_name, timestamp__range=[start_time, end_time]).order_by("-timestamp")[:5000]
@@ -7284,6 +8005,9 @@ def export_agent_csv(request, agent_name):
 @login_required(login_url='login')
 @role_required(["Admin", "Operator", "Viewer"])
 def export_agent_pdf(request, agent_name):
+    deny = _deny_if_no_agent_access(request, agent_name)
+    if deny is not None:
+        return deny
     latest = OracleDbSnapshot.objects.filter(agent_name=agent_name).order_by("-timestamp").first()
     buffer = BytesIO()
     p = canvas.Canvas(buffer, pagesize=letter)

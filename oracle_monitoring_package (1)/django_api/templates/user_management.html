@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - User Management</title>
+    <style>
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, sans-serif; background: #f4f7fb; color: #1f2937; }
+        .header { background: #0f4c75; color: #fff; padding: 16px 20px; display:flex; justify-content:space-between; align-items:center; }
+        .header a { color:#fff; text-decoration:none; font-weight:700; border:1px solid rgba(255,255,255,.4); padding:6px 10px; border-radius:8px; }
+        .container { max-width: 1500px; margin: 18px auto; padding: 0 14px 22px; }
+        .card { background:#fff; border:1px solid #d8e2ef; border-radius:10px; padding:14px; margin-bottom:12px; }
+        .msg { padding:10px; border-radius:8px; font-size:12px; margin-bottom:10px; }
+        .ok { background:#ecfdf5; color:#166534; border:1px solid #bbf7d0; }
+        .err { background:#fff1f2; color:#991b1b; border:1px solid #fecdd3; }
+        .grid { display:grid; gap:10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+        label { display:block; font-size:11px; color:#64748b; text-transform:uppercase; font-weight:700; margin-bottom:4px; }
+        input, select, button { width:100%; box-sizing:border-box; border:1px solid #cbd5e1; border-radius:8px; padding:8px 10px; font-size:12px; }
+        button { width:auto; background:#0f4c75; color:#fff; border:0; font-weight:700; cursor:pointer; }
+        .check-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap:8px; max-height:260px; overflow:auto; border:1px solid #d8e2ef; border-radius:8px; padding:8px; background:#f8fbff; }
+        .check-item { display:flex; align-items:center; gap:8px; font-size:12px; padding:6px 8px; border:1px solid #e2e8f0; border-radius:8px; background:#fff; }
+        .check-item input { width:auto; }
+        table { width:100%; border-collapse:collapse; min-width:760px; }
+        th, td { padding:9px; border-bottom:1px solid #e2e8f0; text-align:left; font-size:12px; }
+        th { background:#f8fafc; color:#475569; text-transform:uppercase; font-size:11px; letter-spacing:.3px; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div><strong>ActMon - User Management</strong></div>
+        <div><a href="{% url 'dashboard' %}">Back Dashboard</a></div>
+    </div>
+    <div class="container">
+        {% if message %}<div class="msg ok">{{ message }}</div>{% endif %}
+        {% if error %}<div class="msg err">{{ error }}</div>{% endif %}
+
+        <div class="card">
+            <h2 style="margin:0 0 10px; color:#0f4c75;">Create User</h2>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="create_user">
+                <div class="grid">
+                    <div><label>Login Username</label><input name="username" required></div>
+                    <div><label>App Username</label><input name="app_username" placeholder="Display name in app"></div>
+                    <div><label>Password</label><input name="password" type="password" required></div>
+                    <div>
+                        <label>Role</label>
+                        <select name="role">
+                            <option value="Viewer">Viewer</option>
+                            <option value="Operator">Operator</option>
+                            <option value="Admin">Admin</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label>Status</label>
+                        <select name="is_active">
+                            <option value="1" selected>Active</option>
+                            <option value="0">Inactive</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="grid" style="margin-top:10px;">
+                    <div>
+                        <label>Allowed Cloud Instances (FINOPS)</label>
+                        <div class="check-grid">
+                            {% for c in cloud_accounts %}
+                            <label class="check-item"><input type="checkbox" name="cloud_account_ids" value="{{ c.id }}"> {{ c.provider }} | {{ c.account_name }}</label>
+                            {% empty %}
+                            <div class="check-item">No cloud accounts found.</div>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    <div>
+                        <label>Allowed Infra Instances</label>
+                        <div class="check-grid">
+                            {% for a in agents %}
+                            <label class="check-item"><input type="checkbox" name="agent_ids" value="{{ a.id }}"> {{ a.agent_name }}</label>
+                            {% empty %}
+                            <div class="check-item">No infra instances found.</div>
+                            {% endfor %}
+                        </div>
+                    </div>
+                </div>
+                <div style="margin-top:10px;"><button type="submit">Create User</button></div>
+            </form>
+        </div>
+
+        <div class="card">
+            <h2 style="margin:0 0 10px; color:#0f4c75;">Update User Privileges</h2>
+            <form method="get" style="margin-bottom:10px;">
+                <div class="grid">
+                    <div>
+                        <label>Select User</label>
+                        <select name="user_id" onchange="this.form.submit()">
+                            {% for u in users %}
+                            <option value="{{ u.id }}" {% if selected_user and selected_user.id == u.id %}selected{% endif %}>{{ u.username }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                </div>
+            </form>
+            {% if selected_user %}
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="update_user">
+                <input type="hidden" name="user_id" value="{{ selected_user.id }}">
+                <div class="grid">
+                    <div><label>Login Username</label><input value="{{ selected_user.username }}" disabled></div>
+                    <div><label>App Username</label><input name="app_username" value="{{ selected_app_username }}"></div>
+                    <div><label>Reset Password (optional)</label><input name="reset_password" type="password" placeholder="Leave blank to keep same"></div>
+                    <div>
+                        <label>Role</label>
+                        <select name="role">
+                            <option value="Viewer" {% if selected_user_role == 'Viewer' %}selected{% endif %}>Viewer</option>
+                            <option value="Operator" {% if selected_user_role == 'Operator' %}selected{% endif %}>Operator</option>
+                            <option value="Admin" {% if selected_user_role == 'Admin' %}selected{% endif %}>Admin</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label>Status</label>
+                        <select name="is_active">
+                            <option value="1" {% if selected_user.is_active %}selected{% endif %}>Active</option>
+                            <option value="0" {% if not selected_user.is_active %}selected{% endif %}>Inactive</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="grid" style="margin-top:10px;">
+                    <div>
+                        <label>Allowed Cloud Instances (FINOPS)</label>
+                        <div class="check-grid">
+                            {% for c in cloud_accounts %}
+                            <label class="check-item"><input type="checkbox" name="cloud_account_ids" value="{{ c.id }}" {% if c.id in selected_cloud_ids %}checked{% endif %}> {{ c.provider }} | {{ c.account_name }}</label>
+                            {% empty %}
+                            <div class="check-item">No cloud accounts found.</div>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    <div>
+                        <label>Allowed Infra Instances</label>
+                        <div class="check-grid">
+                            {% for a in agents %}
+                            <label class="check-item"><input type="checkbox" name="agent_ids" value="{{ a.id }}" {% if a.id in selected_agent_ids %}checked{% endif %}> {{ a.agent_name }}</label>
+                            {% empty %}
+                            <div class="check-item">No infra instances found.</div>
+                            {% endfor %}
+                        </div>
+                    </div>
+                </div>
+                <div style="margin-top:10px;"><button type="submit">Update User</button></div>
+            </form>
+            <form method="post" style="margin-top:10px;">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="delete_user">
+                <input type="hidden" name="user_id" value="{{ selected_user.id }}">
+                <button type="submit" style="background:#dc2626;">Delete User</button>
+            </form>
+            {% endif %}
+        </div>
+
+        <div class="card">
+            <h2 style="margin:0 0 8px; color:#0f4c75;">Users Summary</h2>
+            <table>
+                <thead><tr><th>Login Username</th><th>App Username</th><th>Role</th><th>Status</th><th>Cloud Access</th><th>Instance Access</th></tr></thead>
+                <tbody>
+                    {% for r in user_rows %}
+                    <tr>
+                        <td>{{ r.username }}</td>
+                        <td>{{ r.app_username }}</td>
+                        <td>{{ r.role }}</td>
+                        <td>{% if r.is_active %}Active{% else %}Inactive{% endif %}</td>
+                        <td>{{ r.cloud_count }}</td>
+                        <td>{{ r.agent_count }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="6">No users found.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</body>
+</html>

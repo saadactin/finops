@@ -47,7 +47,15 @@
             display: flex;
             justify-content: space-between;
             align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
             box-shadow: var(--shadow);
+        }
+        .header-links {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            justify-content: flex-end;
         }
         .header h1 { margin: 0; font-size: 24px; letter-spacing: 0.2px; }
         .header .meta { font-size: 12px; color: rgba(238, 250, 255, 0.9); }
@@ -395,19 +403,34 @@
     <div class="header">
         <div>
             <h1>ActMon - Agent Overview</h1>
-            <div class="meta">Auto-refresh every 30 seconds | Logged in as {{ user.username }}</div>
+            <div class="meta">Auto-refresh every 30 seconds | Logged in as {{ user_display_name }}</div>
         </div>
-        <div>
+        <div class="header-links">
             <a href="/monitor/ml/dashboard/" style="margin-right:8px;">🔮 ML Predictions</a>
             <a href="/monitor/infra/register-target/" style="margin-right:8px;">Infra Register</a>
             <a href="{% url 'sqlserver_dashboard' %}" style="margin-right:8px;">SQL Server Dashboard</a>
             <a href="{% url 'notifications' %}" style="margin-right:8px;">Notifications</a>
+            {% if can_manage_users %}
+            <a href="{% url 'user_management' %}" style="margin-right:8px;">User Management</a>
+            {% endif %}
             <a href="#" onclick="toggleTheme();return false;" style="margin-right:8px;">Theme</a>
             <a href="{% url 'logout' %}">Logout</a>
         </div>
     </div>
 
     <div class="container">
+        {% if show_no_instance_access_message %}
+        <div class="panel" style="padding:10px; margin-bottom:12px;">
+            <strong>No instance access assigned.</strong>
+            Ask Admin to assign instances for your user in Admin -> Users -> User instance access.
+        </div>
+        {% elif show_no_agent_data_message %}
+        <div class="panel" style="padding:10px; margin-bottom:12px;">
+            <strong>No agents available for current selection.</strong>
+            Try removing filters or run discovery/register agents.
+        </div>
+        {% endif %}
+
         <form class="filters" method="get">
             <label>Environment</label>
             <select name="environment">
@@ -541,6 +564,9 @@
                                     <td>{{ row.accounts }}</td>
                                     <td>{{ row.resources }}</td>
                                     <td>
+                                        {% if row.monitor_url %}
+                                        <a class="agent-link" href="{{ row.monitor_url }}">Monitor</a> |
+                                        {% endif %}
                                         <a class="agent-link" href="{{ row.register_url }}">Register</a> |
                                         <a class="agent-link" href="{{ row.inventory_url }}">Inventory</a> |
                                         <a class="agent-link" href="{{ row.cost_url }}">Cost</a>

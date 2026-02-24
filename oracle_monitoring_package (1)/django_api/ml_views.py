@@ -2,6 +2,8 @@ from django.http import JsonResponse
 from django.shortcuts import render
 from django.views.decorators.http import require_http_methods
 from django.views.decorators.csrf import csrf_exempt
+from django.contrib.auth.decorators import login_required
+from .auth_utils import permission_required, PERM_ML_VIEW, PERM_ML_RUN
 from .models import SqlPerformanceMetric
 from .ml_predictor import AWRPredictor
 from datetime import datetime, timedelta
@@ -10,6 +12,8 @@ import traceback
 import pandas as pd
 
 @csrf_exempt
+@login_required(login_url='login')
+@permission_required(PERM_ML_RUN)
 @require_http_methods(["GET", "POST"])
 def run_prediction(request):
     """Run ML prediction on recent SQL metrics"""
@@ -72,6 +76,8 @@ def run_prediction(request):
             'details': error_trace
         }, status=500)
 
+@login_required(login_url='login')
+@permission_required(PERM_ML_VIEW)
 @require_http_methods(["GET"])
 def prediction_dashboard(request):
     """Display prediction dashboard"""
@@ -90,6 +96,8 @@ def prediction_dashboard(request):
     except Exception as e:
         return render(request, 'prediction_dashboard.html', {'error': str(e)})
 
+@login_required(login_url='login')
+@permission_required(PERM_ML_VIEW)
 @require_http_methods(["GET"])
 def get_latest_prediction(request):
     """API endpoint for latest prediction"""

@@ -60,8 +60,9 @@
             </div>
             {% if selected_tenancy_id %}<input type="hidden" name="tenancy_id" value="{{ selected_tenancy_id }}">{% endif %}
             {% if selected_region %}<input type="hidden" name="region" value="{{ selected_region }}">{% endif %}
+            {% if selected_actual_service %}<input type="hidden" name="actual_service" value="{{ selected_actual_service }}">{% endif %}
             {% if selected_compartment_id %}<input type="hidden" name="compartment_id" value="{{ selected_compartment_id }}">{% endif %}
-            {% if actual_cost %}<input type="hidden" name="actual_cost" value="1">{% endif %}
+            {% if actual_cost_requested %}<input type="hidden" name="actual_cost" value="1">{% endif %}
             <div>
                 <label>Type Filter</label>
                 <select name="table_type">
@@ -92,13 +93,18 @@
             </div>
             <div><button type="submit">Apply Period</button></div>
             <div>
-                <a href="?auto_sync=1{% if selected_tenancy_id %}&tenancy_id={{ selected_tenancy_id }}{% endif %}{% if selected_region %}&region={{ selected_region }}{% endif %}{% if selected_compartment_id %}&compartment_id={{ selected_compartment_id }}{% endif %}{% if cost_period_key %}&cost_period={{ cost_period_key }}{% endif %}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost %}&actual_cost=1{% endif %}" style="text-decoration:none;">
+                <a href="?auto_sync=1{% if selected_tenancy_id %}&tenancy_id={{ selected_tenancy_id }}{% endif %}{% if selected_region %}&region={{ selected_region }}{% endif %}{% if selected_actual_service %}&actual_service={{ selected_actual_service|urlencode }}{% endif %}{% if selected_compartment_id %}&compartment_id={{ selected_compartment_id }}{% endif %}{% if cost_period_key %}&cost_period={{ cost_period_key }}{% endif %}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost_requested %}&actual_cost=1{% endif %}" style="text-decoration:none;">
                     <button type="button">Run Discovery Now</button>
                 </a>
             </div>
             <div>
-                <a href="?{% if selected_tenancy_id %}tenancy_id={{ selected_tenancy_id }}&{% endif %}{% if selected_region %}region={{ selected_region }}&{% endif %}{% if selected_compartment_id %}compartment_id={{ selected_compartment_id }}&{% endif %}{% if cost_period_key %}cost_period={{ cost_period_key }}&{% endif %}table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}&actual_cost=1" style="text-decoration:none;">
+                <a href="?{% if selected_tenancy_id %}tenancy_id={{ selected_tenancy_id }}&{% endif %}{% if selected_region %}region={{ selected_region }}&{% endif %}{% if selected_actual_service %}actual_service={{ selected_actual_service|urlencode }}&{% endif %}{% if selected_compartment_id %}compartment_id={{ selected_compartment_id }}&{% endif %}{% if cost_period_key %}cost_period={{ cost_period_key }}&{% endif %}table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}&actual_cost=1" style="text-decoration:none;">
                     <button type="button">Fetch Actual OCI Cost</button>
+                </a>
+            </div>
+            <div>
+                <a href="?{% if selected_tenancy_id %}tenancy_id={{ selected_tenancy_id }}&{% endif %}{% if selected_region %}region={{ selected_region }}&{% endif %}{% if selected_actual_service %}actual_service={{ selected_actual_service|urlencode }}&{% endif %}{% if selected_compartment_id %}compartment_id={{ selected_compartment_id }}&{% endif %}{% if cost_period_key %}cost_period={{ cost_period_key }}&{% endif %}table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}&actual_cost=0" style="text-decoration:none;">
+                    <button type="button">Show Estimated Model</button>
                 </a>
             </div>
             <div>
@@ -114,12 +120,15 @@
             </div>
             <div style="margin-top:6px; font-size:13px;">
                 <strong>Drilldown Path:</strong>
-                <a href="?cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost %}&actual_cost=1{% endif %}">All Tenancies</a>
+                <a href="?cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost_requested %}&actual_cost=1{% endif %}">All Tenancies</a>
                 {% if selected_tenancy_id %}
-                / <a href="?tenancy_id={{ selected_tenancy_id }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost %}&actual_cost=1{% endif %}">{{ selected_tenancy.tenancy_name }}</a>
+                / <a href="?tenancy_id={{ selected_tenancy_id }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost_requested %}&actual_cost=1{% endif %}">{{ selected_tenancy.tenancy_name }}</a>
                 {% endif %}
                 {% if selected_region %}
-                / <strong>{{ selected_region }}</strong>
+                / <a href="?tenancy_id={{ selected_tenancy_id }}&region={{ selected_region|urlencode }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost_requested %}&actual_cost=1{% endif %}">{{ selected_region }}</a>
+                {% endif %}
+                {% if selected_actual_service %}
+                / <strong>{{ selected_actual_service }}</strong>
                 {% endif %}
             </div>
         </div>
@@ -153,21 +162,21 @@
 
         <div class="card">
             <div class="stats">
-                <div class="stat"><div class="k">{% if actual_cost %}Actual Cost ({{ cost_period_label }}){% else %}Estimated Cost ({{ cost_period_label }}){% endif %}</div><div class="v">${{ period_total|floatformat:2 }}</div></div>
-                <div class="stat"><div class="k">{% if actual_cost %}Actual Monthly Run Rate{% else %}Estimated Monthly Run Rate{% endif %}</div><div class="v">${{ total_monthly|floatformat:2 }}</div></div>
-                <div class="stat"><div class="k">{% if actual_cost %}Actual Annual Run Rate{% else %}Estimated Annual Run Rate{% endif %}</div><div class="v">${{ annual_run_rate|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">{% if actual_cost_applied %}Actual Cost ({{ cost_period_label }}){% else %}Estimated Cost ({{ cost_period_label }}){% endif %}</div><div class="v">${{ period_total|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">{% if actual_cost_applied %}Actual Monthly Run Rate{% else %}Estimated Monthly Run Rate{% endif %}</div><div class="v">${{ total_monthly|floatformat:2 }}</div></div>
+                <div class="stat"><div class="k">{% if actual_cost_applied %}Actual Annual Run Rate{% else %}Estimated Annual Run Rate{% endif %}</div><div class="v">${{ annual_run_rate|floatformat:2 }}</div></div>
                 <div class="stat"><div class="k">Resources Counted</div><div class="v">{{ resource_count }}</div></div>
             </div>
             <div style="margin-top:8px; font-size:12px; color:#64748b;">Cost Basis: <strong>{{ cost_basis_label }}</strong></div>
         </div>
 
-        {% if actual_cost %}
+        {% if actual_cost_applied %}
         <div class="card" style="border-left:4px solid #0ea5e9;">
             Showing OCI Cost Management values only. Inventory-based resource-level monthly estimate tables are hidden in this mode to avoid false numbers.
         </div>
         {% endif %}
 
-        {% if not actual_cost %}
+        {% if not actual_cost_applied %}
         {% if not selected_tenancy_id and not selected_region %}
         <div class="card" style="border-left:4px solid #0ea5e9;">
             <h3 style="margin-top:0;">AI Analytics - Forecast & Optimization</h3>
@@ -223,7 +232,7 @@
                         <td>{{ t.name }}</td>
                         <td>${{ t.monthly_cost|floatformat:2 }}</td>
                         <td>${{ t.period_cost|floatformat:2 }}</td>
-                        <td><a href="?tenancy_id={{ t.id }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost %}&actual_cost=1{% endif %}">Open Regions</a></td>
+                        <td><a href="?tenancy_id={{ t.id }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost_requested %}&actual_cost=1{% endif %}">Open Regions</a></td>
                     </tr>
                     {% empty %}
                     <tr><td colspan="4">No tenancy data.</td></tr>
@@ -244,7 +253,7 @@
                         <td>{{ r.name }}</td>
                         <td>${{ r.monthly_cost|floatformat:2 }}</td>
                         <td>${{ r.period_cost|floatformat:2 }}</td>
-                        <td><a href="?tenancy_id={{ selected_tenancy_id }}&region={{ r.name|urlencode }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost %}&actual_cost=1{% endif %}">Open Cost Details</a></td>
+                        <td><a href="?tenancy_id={{ selected_tenancy_id }}&region={{ r.name|urlencode }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost_requested %}&actual_cost=1{% endif %}">Open Cost Details</a></td>
                     </tr>
                     {% empty %}
                     <tr><td colspan="4">No region-wise data in this tenancy.</td></tr>
@@ -449,9 +458,10 @@
         {% endif %}
         {% endif %}
 
-        {% if actual_cost %}
+        {% if actual_cost_applied %}
+        {% if selected_region %}
         <div class="card" style="border-left:4px solid #2563eb;">
-            <h3 style="margin-top:0;">Actual OCI Cost by Service{% if selected_region %} - {{ selected_region }}{% endif %}</h3>
+            <h3 style="margin-top:0;">Actual Cost by Service - {{ selected_region }}</h3>
             <div style="font-size:12px; color:#64748b; margin-bottom:8px;">
                 Window: {{ actual_cost_window|default:"-" }}
             </div>
@@ -466,16 +476,87 @@
                 </div>
             </div>
             <table style="margin-top:10px;">
-                <thead><tr><th>Service</th><th>Usage Region</th><th>Amount ({{ actual_cost_currency }})</th></tr></thead>
+                <thead><tr><th>Service</th><th>Usage Region</th><th>Amount ({{ actual_cost_currency }})</th><th>Open</th></tr></thead>
                 <tbody>
                     {% for row in actual_cost_rows %}
-                    <tr><td>{{ row.service }}</td><td>{{ row.region }}</td><td>{{ row.amount|floatformat:2 }}</td></tr>
+                    <tr>
+                        <td>{{ row.service }}</td>
+                        <td>{{ row.region }}</td>
+                        <td>{{ row.amount|floatformat:2 }}</td>
+                        <td>
+                            <a href="?tenancy_id={{ selected_tenancy_id }}&region={{ selected_region|urlencode }}&actual_service={{ row.service|urlencode }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}&actual_cost=1">Top Resources</a>
+                        </td>
+                    </tr>
                     {% empty %}
-                    <tr><td colspan="3">No actual usage/cost rows returned.</td></tr>
+                    <tr><td colspan="4">No actual usage/cost rows returned.</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
         </div>
+        {% if selected_actual_service %}
+        <div class="card">
+            <h3 style="margin-top:0;">Top Resources by Cost - {{ selected_actual_service }} ({{ selected_region }})</h3>
+            <table>
+                <thead><tr><th>Resource</th><th>Type</th><th>State</th><th>Actual {{ cost_period_label }} ({{ actual_cost_currency }})</th><th>Actual Monthly Run Rate</th></tr></thead>
+                <tbody>
+                    {% for r in actual_service_resource_rows %}
+                    <tr>
+                        <td>{{ r.resource_name }}</td>
+                        <td>{{ r.resource_type }}</td>
+                        <td>{{ r.state }}</td>
+                        <td>{{ r.period_cost|floatformat:2 }}</td>
+                        <td>{{ r.monthly_cost|floatformat:2 }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="5">No resource-level actual cost rows for this service/region.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+        {% endif %}
+
+        {% if not selected_tenancy_id %}
+        <div class="card">
+            <h3 style="margin-top:0;">All Registered Tenancies</h3>
+            <table>
+                <thead><tr><th>Sr. No</th><th>Tenancy Name</th><th>Action</th></tr></thead>
+                <tbody>
+                    {% for t in actual_tenancy_rows %}
+                    <tr>
+                        <td>{{ forloop.counter }}</td>
+                        <td>{{ t.name }}</td>
+                        <td><a href="?tenancy_id={{ t.id }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}&actual_cost=1">Open Regions</a></td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="3">No registered tenancies found.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+
+        {% if selected_tenancy_id and not selected_region and actual_region_rows %}
+        <div class="card">
+            <h3 style="margin-top:0;">Actual Cost by Region{% if selected_tenancy %} - {{ selected_tenancy.tenancy_name }}{% endif %}</h3>
+            <table>
+                <thead><tr><th>Region</th><th>Actual {{ cost_period_label }} ({{ actual_cost_currency }})</th><th>Actual Monthly Run Rate</th><th>Open</th></tr></thead>
+                <tbody>
+                    {% for r in actual_region_rows %}
+                    <tr>
+                        <td>{{ r.name }}</td>
+                        <td>{{ r.period_cost|floatformat:2 }}</td>
+                        <td>{{ r.monthly_cost|floatformat:2 }}</td>
+                        <td><a href="?tenancy_id={{ selected_tenancy_id }}&region={{ r.name|urlencode }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}&actual_cost=1">Open Services</a></td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="4">No region-level actual cost rows.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+
         {% endif %}
         {% if actual_cost_errors %}
         <div class="card" style="border-left:4px solid #dc2626;">

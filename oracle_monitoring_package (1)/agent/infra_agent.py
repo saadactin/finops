@@ -13,7 +13,7 @@ import requests
 # -------------------
 # CONFIGURATION
 # -------------------
-API_URL = os.getenv("ACTMON_API_URL", "http://127.0.0.1:8000/monitor/agent-data/")
+API_URL = os.getenv("ACTMON_API_URL", "http://192.168.5.116:8000/monitor/agent-data/")
 AGENT_NAME = os.getenv("ACTMON_AGENT_NAME", f"{socket.gethostname()}_infra")
 AGENT_VERSION = os.getenv("ACTMON_AGENT_VERSION", "1.0.0")
 AGENT_ENVIRONMENT = os.getenv("AGENT_ENVIRONMENT", "Development")
