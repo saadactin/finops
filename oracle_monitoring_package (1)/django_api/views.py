@@ -8902,3 +8902,1449 @@ def export_agent_pdf(request, agent_name):
     response = HttpResponse(buffer.getvalue(), content_type="application/pdf")
     response["Content-Disposition"] = f'attachment; filename="{agent_name}_report.pdf"'
     return response
+
+from .models import MongoConnection, PostgresConnection, ClickhouseConnection
+
+@login_required
+def mongo_dashboard(request):
+    import urllib.parse
+    
+    if request.method == 'POST':
+        name = request.POST.get('name', '').strip()
+        protocol = request.POST.get('protocol', 'mongodb://')
+        host = request.POST.get('host', '127.0.0.1')
+        port = request.POST.get('port', '')
+        database = request.POST.get('database', '')
+        username = request.POST.get('username', '')
+        password = request.POST.get('password', '')
+        auth_source = request.POST.get('auth_source', '')
+        
+        if not name or not host:
+            return render(request, 'mongo_dashboard.html', {'error': 'Connection Name and Host are required.', 'connections': MongoConnection.objects.all()})
+            
+        try:
+            MongoConnection.objects.create(
+                name=name,
+                protocol=protocol,
+                host=host,
+                port=int(port) if port else None,
+                database=database,
+                username=username,
+                password=password,
+                auth_source=auth_source
+            )
+            from django.shortcuts import redirect
+            return redirect('mongo_dashboard')
+        except Exception as e:
+            return render(request, 'mongo_dashboard.html', {'error': f'Failed to save connection: {str(e)}', 'connections': MongoConnection.objects.all()})
+
+    connections = MongoConnection.objects.all()
+    return render(request, 'mongo_dashboard.html', {'connections': connections})
+
+@login_required
+def mongo_connection_delete(request, connection_id):
+    from django.shortcuts import redirect, get_object_or_404
+    conn = get_object_or_404(MongoConnection, id=connection_id)
+    if request.method == 'POST':
+        conn.delete()
+        return redirect('mongo_dashboard')
+    return redirect('mongo_dashboard')
+
+@login_required
+def mongo_dashboard_detail(request, connection_id):
+    import urllib.parse
+    import pymongo
+    from pymongo import MongoClient
+    from django.shortcuts import get_object_or_404
+    
+    conn = get_object_or_404(MongoConnection, id=connection_id)
+    
+    context = {
+        'error': '',
+        'databases': [],
+        'server_info': None,
+        'connection': conn,
+        'opcounters': None,
+        'wiredtiger_cache': None,
+        'query_executor_metrics': None,
+        'extra_metrics': None,
+        'long_running_ops': [],
+        'blocking_ops': [],
+        'health_summary': None,
+        'connections_detail': None,
+        'mem': None,
+        'global_lock': None,
+        'transactions': None,
+        'network': None,
+        'asserts': None,
+        'repl_status': None,
+        'wiredtiger_transaction': None,
+        'extra_info': None,
+        'db_stats': None,
+        'collection_hotspots': [],
+        'derived_kpis': None,
+        'chart_data': '{}',
+    }
+    
+    try:
+        # Build URI
+        uri = conn.protocol
+        if conn.username or conn.password:
+            user_enc = urllib.parse.quote_plus(conn.username)
+            pass_enc = urllib.parse.quote_plus(conn.password) if conn.password else ''
+            uri += f"{user_enc}:{pass_enc}@"
+            
+        uri += conn.host
+        if conn.port and conn.protocol == 'mongodb://':
+            uri += f":{conn.port}"
+            
+        uri += "/"
+        if conn.database:
+            uri += urllib.parse.quote_plus(conn.database)
+            
+        params = []
+        if conn.auth_source:
+            params.append(f"authSource={urllib.parse.quote_plus(conn.auth_source)}")
+            
+        if params:
+            uri += "?" + "&".join(params)
+
+        client = MongoClient(uri, serverSelectionTimeoutMS=2000)
+        server_info = client.server_info()
+        
+        # Server status for uptime, connections, storage engine
+        server_status = {}
+        try:
+            admin = client.admin
+            server_status = admin.command('serverStatus')
+        except Exception:
+            pass
+        
+        dbs_info = client.list_databases()
+        db_list = []
+        total_size_mb = 0
+        total_collections = 0
+        
+        for db_meta in dbs_info:
+            db_name = db_meta.get('name')
+            db_size = db_meta.get('sizeOnDisk', 0)
+            
+            size_mb = db_size / (1024 * 1024)
+            total_size_mb += size_mb
+            
+            db_obj = client[db_name]
+            collections = db_obj.list_collection_names()
+            total_collections += len(collections)
+            
+            db_list.append({
+                'name': db_name,
+                'size_mb': round(size_mb, 2),
+                'collections_count': len(collections),
+            })
+        
+        # Uptime in seconds -> human readable
+        uptime_seconds = server_status.get('uptime')
+        if uptime_seconds is not None:
+            days, r = divmod(uptime_seconds, 86400)
+            hours, r = divmod(r, 3600)
+            mins, secs = divmod(r, 60)
+            if days > 0:
+                uptime_str = f"{int(days)}d {int(hours)}h {int(mins)}m"
+            elif hours > 0:
+                uptime_str = f"{int(hours)}h {int(mins)}m"
+            else:
+                uptime_str = f"{int(mins)}m {int(secs)}s"
+        else:
+            uptime_str = None
+        
+        conns = server_status.get('connections', {})
+        storage_engine = (server_status.get('storageEngine') or {}).get('name')
+        host_name = server_status.get('host')
+        
+        # Replication state (replica set only)
+        replication_state = 'STANDALONE'
+        try:
+            repl_status_raw = admin.command('replSetGetStatus')
+            if repl_status_raw:
+                me = repl_status_raw.get('myState')  # 1=PRIMARY, 2=SECONDARY
+                replication_state = 'PRIMARY' if me == 1 else 'SECONDARY' if me == 2 else str(me)
+        except Exception:
+            pass
+
+        # Connection usage %
+        conn_current = conns.get('current') or 0
+        conn_available = conns.get('available') or 0
+        conn_total = conn_current + conn_available
+        connection_usage_pct = round(100 * conn_current / conn_total, 1) if conn_total else 0
+
+        context['server_info'] = {
+            'version': server_info.get('version', 'Unknown'),
+            'os': server_info.get('buildEnvironment', {}).get('target_os', 'Unknown'),
+            'arch': server_info.get('buildEnvironment', {}).get('target_arch', 'Unknown'),
+            'uptime': uptime_str,
+            'uptime_seconds': uptime_seconds,
+            'connections_current': conns.get('current'),
+            'connections_available': conns.get('available'),
+            'storage_engine': storage_engine or 'Unknown',
+            'host': host_name,
+            'replication_state': replication_state,
+            'connection_usage_pct': connection_usage_pct,
+        }
+        context['total_size_mb'] = round(total_size_mb, 2)
+        context['total_size_gb'] = round(total_size_mb / 1024, 2)
+        context['total_collections'] = total_collections
+        context['databases'] = sorted(db_list, key=lambda x: x['name'])
+        context['success_msg'] = "Connection successful!"
+
+        # Health summary (for top cards)
+        from datetime import datetime, timedelta
+        last_restart = None
+        if uptime_seconds is not None:
+            try:
+                last_restart = (datetime.utcnow() - timedelta(seconds=uptime_seconds)).strftime('%Y-%m-%d %H:%M UTC')
+            except Exception:
+                pass
+        cache_usage_pct = None
+        if context.get('wiredtiger_cache'):
+            cache_usage_pct = context['wiredtiger_cache'].get('used_pct')
+        context['health_summary'] = {
+            'uptime': uptime_str,
+            'last_restart': last_restart,
+            'host_name': host_name,
+            'version': server_info.get('version', 'Unknown'),
+            'replication_state': replication_state,
+            'connection_usage_pct': connection_usage_pct,
+            'cache_usage_pct': cache_usage_pct,
+        }
+
+        # Connections & capacity
+        context['connections_detail'] = {
+            'current': conns.get('current'),
+            'available': conns.get('available'),
+            'totalCreated': conns.get('totalCreated'),
+            'rejected': conns.get('rejected', 0),
+            'connection_usage_pct': connection_usage_pct,
+        }
+
+        # Memory (serverStatus.mem)
+        try:
+            mem = server_status.get('mem')
+            if mem:
+                context['mem'] = {
+                    'resident_mb': round((mem.get('resident') or 0) / (1024 * 1024), 2),
+                    'virtual_mb': round((mem.get('virtual') or 0) / (1024 * 1024), 2),
+                    'mapped_mb': round((mem.get('mapped') or 0) / (1024 * 1024), 2),
+                }
+        except Exception:
+            pass
+
+        # Global lock & concurrency
+        try:
+            gl = server_status.get('globalLock')
+            if gl:
+                ac = gl.get('activeClients', {}) or {}
+                cq = gl.get('currentQueue', {}) or {}
+                context['global_lock'] = {
+                    'activeClients_readers': ac.get('readers'),
+                    'activeClients_writers': ac.get('writers'),
+                    'currentQueue_readers': cq.get('readers'),
+                    'currentQueue_writers': cq.get('writers'),
+                }
+        except Exception:
+            pass
+
+        # Transactions
+        try:
+            txn = server_status.get('transactions')
+            if txn:
+                context['transactions'] = {
+                    'currentActive': txn.get('currentActive'),
+                    'currentInactive': txn.get('currentInactive'),
+                    'totalCommitted': txn.get('totalCommitted'),
+                    'totalAborted': txn.get('totalAborted'),
+                }
+        except Exception:
+            pass
+
+        # Network
+        try:
+            net = server_status.get('network')
+            if net:
+                context['network'] = {
+                    'bytesIn': net.get('bytesIn'),
+                    'bytesOut': net.get('bytesOut'),
+                    'numRequests': net.get('numRequests'),
+                }
+        except Exception:
+            pass
+
+        # Assertions (errors)
+        try:
+            asserts = server_status.get('asserts')
+            if asserts:
+                context['asserts'] = {
+                    'regular': asserts.get('regular'),
+                    'warning': asserts.get('warning'),
+                    'msg': asserts.get('msg'),
+                    'user': asserts.get('user'),
+                    'rollovers': asserts.get('rollovers'),
+                }
+        except Exception:
+            pass
+
+        # Replication health (replica sets)
+        try:
+            repl_raw = admin.command('replSetGetStatus')
+            if repl_raw:
+                members = []
+                for m in repl_raw.get('members', []):
+                    optime_ts = (m.get('optime') or {}).get('ts') if isinstance(m.get('optime'), dict) else None
+                    optime_date = m.get('optimeDate')
+                    try:
+                        lag_sec = (datetime.utcnow() - optime_date.replace(tzinfo=None)).total_seconds() if optime_date else None
+                    except (AttributeError, TypeError):
+                        lag_sec = None
+                    members.append({
+                        'name': m.get('name'),
+                        'stateStr': m.get('stateStr'),
+                        'health': m.get('health'),
+                        'optime': str(optime_ts) if optime_ts else m.get('optime'),
+                        'syncSource': m.get('syncSourceHost'),
+                        'lag_seconds': lag_sec,
+                    })
+                context['repl_status'] = {
+                    'set': repl_raw.get('set'),
+                    'myState': repl_raw.get('myState'),
+                    'members': members,
+                }
+        except Exception:
+            pass
+
+        # WiredTiger transaction (storage I/O)
+        try:
+            wt_txn = (server_status.get('wiredTiger') or {}).get('transaction')
+            if wt_txn:
+                context['wiredtiger_transaction'] = {
+                    'transaction_started': wt_txn.get('transaction started'),
+                    'checkpoints': wt_txn.get('checkpoints'),
+                    'log_syncs': wt_txn.get('log syncs'),
+                }
+        except Exception:
+            pass
+
+        # Page faults (extra_info)
+        try:
+            extra_info = server_status.get('extra_info')
+            if extra_info is not None:
+                context['extra_info'] = {'page_faults': extra_info.get('page_faults')}
+        except Exception:
+            pass
+
+        # Database size & growth (dbStats per database)
+        try:
+            db_stats_list = []
+            for db_meta in dbs_info:
+                db_name = db_meta.get('name')
+                if not db_name:
+                    continue
+                db_obj = client[db_name]
+                try:
+                    stats = db_obj.command('dbStats')
+                    db_stats_list.append({
+                        'name': db_name,
+                        'dataSize': stats.get('dataSize', 0),
+                        'storageSize': stats.get('storageSize', 0),
+                        'indexSize': stats.get('indexSize', 0),
+                        'collections': stats.get('collections'),
+                        'objects': stats.get('objects'),
+                        'avgObjSize': stats.get('avgObjSize'),
+                    })
+                except Exception:
+                    pass
+            if db_stats_list:
+                context['db_stats'] = db_stats_list
+        except Exception:
+            pass
+
+        # Collection hotspots (from currentOp, group by namespace)
+        try:
+            current_op_res = admin.command('currentOp', 1)
+            inprog = current_op_res.get('inprog', [])
+            ns_count = {}
+            for op in inprog:
+                ns = op.get('ns') or ''
+                if ns:
+                    ns_count[ns] = ns_count.get(ns, 0) + 1
+            context['collection_hotspots'] = [
+                {'namespace': ns, 'count': c} for ns, c in sorted(ns_count.items(), key=lambda x: -x[1])[:30]
+            ]
+        except Exception:
+            pass
+
+        # Derived KPIs
+        try:
+            opc = context.get('opcounters') or {}
+            net = context.get('network') or {}
+            qe = context.get('query_executor_metrics') or {}
+            op_metrics = (server_status.get('metrics') or {}).get('operation') or {}
+            total_ops = sum(opc.get(k, 0) or 0 for k in ('insert', 'query', 'update', 'delete', 'getmore', 'command'))
+            total_queries = opc.get('query') or 0
+            scanned = qe.get('scanned') or 0
+            scanned_objs = qe.get('scannedObjects') or 0
+            index_eff = round(100 * (1 - scanned_objs / scanned), 1) if scanned and scanned_objs is not None else None
+            context['derived_kpis'] = {
+                'total_ops_since_startup': total_ops,
+                'total_requests_since_startup': net.get('numRequests'),
+                'connection_saturation_pct': connection_usage_pct,
+                'cache_pressure_pct': cache_usage_pct,
+                'index_efficiency_pct': index_eff,
+                'write_conflicts': op_metrics.get('writeConflicts'),
+                'replication_lag_seconds': context.get('repl_status') and next(
+                    (m.get('lag_seconds') for m in context['repl_status'].get('members', []) if m.get('lag_seconds') is not None), None),
+            }
+        except Exception:
+            pass
+
+        # Opcounters
+        try:
+            context['opcounters'] = server_status.get('opcounters') or server_status.get('opcountersRepl')
+        except Exception:
+            pass
+
+        # WiredTiger cache (cache and archival pressure)
+        try:
+            def _to_int(v, default=0):
+                if v is None:
+                    return default
+                if isinstance(v, int):
+                    return v
+                if isinstance(v, str):
+                    return int(v.replace(',', '')) if v.replace(',', '').isdigit() else default
+                return default
+
+            wt_cache = (server_status.get('wiredTiger') or {}).get('cache')
+            if wt_cache:
+                cache_bytes = _to_int(wt_cache.get('bytes currently in the cache'), 0)
+                max_bytes = _to_int(wt_cache.get('maximum bytes configured'), 1)
+                dirty_bytes = _to_int(wt_cache.get('dirty bytes'), 0)
+                used_pct = round(100 * cache_bytes / max_bytes, 1) if max_bytes else 0
+                dirty_pct = round(100 * dirty_bytes / max_bytes, 1) if max_bytes else 0
+                pages_read = _to_int(wt_cache.get('pages read into cache'), 0)
+                pages_written = _to_int(wt_cache.get('pages written from cache'), 0)
+                context['wiredtiger_cache'] = {
+                    'cache_bytes': cache_bytes,
+                    'max_bytes': max_bytes,
+                    'cache_mb': round(cache_bytes / (1024 * 1024), 2),
+                    'max_mb': round(max_bytes / (1024 * 1024), 2),
+                    'used_pct': used_pct,
+                    'dirty_bytes': dirty_bytes,
+                    'dirty_pct': dirty_pct,
+                    'pages_read': pages_read,
+                    'pages_written': pages_written,
+                }
+                if context.get('health_summary'):
+                    context['health_summary']['cache_usage_pct'] = used_pct
+        except Exception:
+            pass
+
+        # Index / query executor metrics
+        try:
+            qe = (server_status.get('metrics') or {}).get('queryExecutor') or {}
+            if not qe and server_status.get('indexCounters'):
+                qe = server_status.get('indexCounters', {})
+            context['query_executor_metrics'] = qe
+        except Exception:
+            pass
+
+        # Extra metrics (documents, cursor, writeConflicts)
+        try:
+            metrics = server_status.get('metrics', {})
+            extra = {}
+            if metrics.get('document'):
+                extra['document'] = metrics['document']
+            if metrics.get('operation'):
+                extra['operation'] = metrics['operation']
+            if metrics.get('cursor'):
+                extra['cursor'] = metrics['cursor']
+            if extra:
+                context['extra_metrics'] = extra
+        except Exception:
+            pass
+
+        # Long-running and blocking operations (currentOp)
+        try:
+            import json
+            current_op_res = admin.command('currentOp', 1)
+            inprog = current_op_res.get('inprog', [])
+            long_running = []
+            blocking = []
+            for op in inprog:
+                secs = op.get('secs_running') or 0
+                cmd_raw = op.get('command') or ''
+                cmd_str = json.dumps(cmd_raw)[:200] if isinstance(cmd_raw, dict) else str(cmd_raw)[:200]
+                if secs >= 1:
+                    long_running.append({
+                        'opid': op.get('opid') or op.get('op'),
+                        'ns': op.get('ns', ''),
+                        'secs_running': secs,
+                        'op': op.get('op', ''),
+                        'command': cmd_str,
+                    })
+                if op.get('waitingForLock'):
+                    blocking.append({
+                        'opid': op.get('opid') or op.get('op'),
+                        'ns': op.get('ns', ''),
+                        'secs_running': op.get('secs_running'),
+                        'op': op.get('op', ''),
+                        'command': cmd_str,
+                    })
+            context['long_running_ops'] = long_running[:50]
+            context['blocking_ops'] = blocking[:50]
+        except Exception:
+            pass
+
+        # Chart-ready JSON for dashboard UI
+        try:
+            import json
+            hs = context.get('health_summary') or {}
+            opc = context.get('opcounters') or {}
+            mem = context.get('mem') or {}
+            net = context.get('network') or {}
+            wt = context.get('wiredtiger_cache') or {}
+            dbs = context.get('databases') or []
+            hotspots = context.get('collection_hotspots') or []
+            chart_dict = {
+                'connection_pct': hs.get('connection_usage_pct') if hs.get('connection_usage_pct') is not None else None,
+                'cache_pct': hs.get('cache_usage_pct') if hs.get('cache_usage_pct') is not None else None,
+                'opcounters': {
+                    'labels': ['insert', 'query', 'update', 'delete', 'getmore', 'command'],
+                    'values': [
+                        opc.get('insert') or 0,
+                        opc.get('query') or 0,
+                        opc.get('update') or 0,
+                        opc.get('delete') or 0,
+                        opc.get('getmore') or 0,
+                        opc.get('command') or 0,
+                    ],
+                },
+                'memory': {
+                    'labels': ['resident (MB)', 'virtual (MB)', 'mapped (MB)'],
+                    'values': [mem.get('resident_mb') or 0, mem.get('virtual_mb') or 0, mem.get('mapped_mb') or 0],
+                },
+                'network': {
+                    'labels': ['bytesIn', 'bytesOut'],
+                    'values': [net.get('bytesIn') or 0, net.get('bytesOut') or 0],
+                },
+                'wiredtiger': {
+                    'used_pct': wt.get('used_pct'),
+                    'pages_read': wt.get('pages_read') or 0,
+                    'pages_written': wt.get('pages_written') or 0,
+                },
+                'db_sizes': [{'name': db.get('name', ''), 'size_mb': db.get('size_mb', 0)} for db in dbs],
+                'hotspots': [{'namespace': h.get('namespace', '')[:40], 'count': h.get('count', 0)} for h in hotspots[:15]],
+            }
+            context['chart_data'] = json.dumps(chart_dict)
+        except Exception:
+            pass
+
+    except Exception as e:
+        context['error'] = f'Error connecting to MongoDB: {str(e)}'
+        
+    return render(request, 'mongo_dashboard_detail.html', context)
+
+
+@login_required
+def mongo_database_collections(request, connection_id, database_name):
+    import urllib.parse
+    from pymongo import MongoClient
+    from django.shortcuts import get_object_or_404
+
+    conn = get_object_or_404(MongoConnection, id=connection_id)
+    context = {
+        'connection': conn,
+        'database_name': database_name,
+        'collections': [],
+        'error': '',
+    }
+
+    try:
+        uri = conn.protocol
+        if conn.username or conn.password:
+            user_enc = urllib.parse.quote_plus(conn.username)
+            pass_enc = urllib.parse.quote_plus(conn.password) if conn.password else ''
+            uri += f"{user_enc}:{pass_enc}@"
+        uri += conn.host
+        if conn.port and conn.protocol == 'mongodb://':
+            uri += f":{conn.port}"
+        uri += "/"
+        if conn.database:
+            uri += urllib.parse.quote_plus(conn.database)
+        params = []
+        if conn.auth_source:
+            params.append(f"authSource={urllib.parse.quote_plus(conn.auth_source)}")
+        if params:
+            uri += "?" + "&".join(params)
+
+        client = MongoClient(uri, serverSelectionTimeoutMS=2000)
+        db = client[database_name]
+        coll_names = db.list_collection_names()
+        collections = []
+        for cname in sorted(coll_names):
+            coll = db[cname]
+            try:
+                doc_count = coll.estimated_document_count()
+            except Exception:
+                doc_count = None
+            stats = None
+            try:
+                stats = db.command('collStats', cname)
+            except Exception:
+                pass
+            size_mb = (stats.get('size', 0) / (1024 * 1024)) if stats else None
+            index_count = None
+            try:
+                index_count = len(coll.index_information())
+            except Exception:
+                pass
+            collections.append({
+                'name': cname,
+                'doc_count': doc_count,
+                'size_mb': round(size_mb, 2) if size_mb is not None else None,
+                'index_count': index_count,
+            })
+        context['collections'] = collections
+    except Exception as e:
+        context['error'] = str(e)
+
+    return render(request, 'mongo_database_collections.html', context)
+
+
+@login_required
+def postgres_dashboard(request):
+    from django.shortcuts import redirect
+    if request.method == 'POST':
+        name = request.POST.get('name', '').strip()
+        host = request.POST.get('host', '').strip()
+        port = request.POST.get('port', '5432')
+        database = request.POST.get('database', '').strip() or 'postgres'
+        username = request.POST.get('username', '').strip()
+        password = request.POST.get('password', '')
+        sslmode = request.POST.get('sslmode', '').strip()
+        if not name or not host:
+            return render(request, 'postgres_dashboard.html', {
+                'error': 'Connection Name and Host are required.',
+                'connections': PostgresConnection.objects.all()
+            })
+        try:
+            PostgresConnection.objects.create(
+                name=name,
+                host=host,
+                port=int(port) if port else 5432,
+                database=database,
+                username=username,
+                password=password,
+                sslmode=sslmode
+            )
+            return redirect('postgres_dashboard')
+        except Exception as e:
+            return render(request, 'postgres_dashboard.html', {
+                'error': f'Failed to save connection: {str(e)}',
+                'connections': PostgresConnection.objects.all()
+            })
+    connections = PostgresConnection.objects.all()
+    return render(request, 'postgres_dashboard.html', {'connections': connections})
+
+
+@login_required
+def postgres_connection_delete(request, connection_id):
+    from django.shortcuts import redirect, get_object_or_404
+    conn = get_object_or_404(PostgresConnection, id=connection_id)
+    if request.method == 'POST':
+        conn.delete()
+        return redirect('postgres_dashboard')
+    return redirect('postgres_dashboard')
+
+
+@login_required
+def postgres_dashboard_detail(request, connection_id):
+    import json
+    from datetime import datetime, timedelta
+    from django.shortcuts import get_object_or_404
+
+    conn = get_object_or_404(PostgresConnection, id=connection_id)
+    context = {
+        'error': '',
+        'connection': conn,
+        'databases': [],
+        'health_summary': None,
+        'connections_detail': None,
+        'activity': None,
+        'activity_counts': None,
+        'locks': [],
+        'settings': None,
+        'transaction_stats': None,
+        'tuple_stats': None,
+        'replication': None,
+        'chart_data': '{}',
+        'total_size_mb': 0,
+        'total_size_gb': 0,
+    }
+
+    try:
+        import psycopg2
+        conn_params = {
+            'host': conn.host,
+            'port': conn.port or 5432,
+            'dbname': conn.database or 'postgres',
+            'connect_timeout': 5,
+        }
+        if conn.username:
+            conn_params['user'] = conn.username
+        if conn.password:
+            conn_params['password'] = conn.password
+        if conn.sslmode:
+            conn_params['sslmode'] = conn.sslmode
+
+        pg_conn = psycopg2.connect(**conn_params)
+        pg_conn.set_session(readonly=True)
+        cur = pg_conn.cursor()
+
+        # Version and uptime
+        try:
+            cur.execute("SELECT version();")
+            version_str = cur.fetchone()[0]
+            context['version'] = version_str.split(',')[0] if version_str else 'NA'
+        except Exception:
+            context['version'] = 'NA'
+
+        try:
+            cur.execute("SELECT pg_postmaster_start_time();")
+            row = cur.fetchone()
+            start_time = row[0] if row else None
+            if start_time and hasattr(start_time, 'timestamp'):
+                from datetime import timezone
+                start_ts = start_time.timestamp() if getattr(start_time, 'tzinfo', None) else (start_time - datetime(1970, 1, 1)).total_seconds()
+                uptime_seconds = datetime.now(timezone.utc).timestamp() - start_ts
+                days, r = divmod(int(max(0, uptime_seconds)), 86400)
+                hours, r = divmod(r, 3600)
+                mins, secs = divmod(r, 60)
+                context['uptime_str'] = f"{days}d {hours}h {mins}m" if days else f"{hours}h {mins}m"
+                context['last_restart'] = start_time.strftime('%Y-%m-%d %H:%M UTC') if getattr(start_time, 'strftime', None) else str(start_time)
+            elif start_time and hasattr(start_time, 'replace'):
+                start_naive = start_time.replace(tzinfo=None) if getattr(start_time, 'tzinfo', None) else start_time
+                uptime_seconds = (datetime.utcnow() - start_naive).total_seconds()
+                days, r = divmod(int(max(0, uptime_seconds)), 86400)
+                hours, r = divmod(r, 3600)
+                mins, secs = divmod(r, 60)
+                context['uptime_str'] = f"{days}d {hours}h {mins}m" if days else f"{hours}h {mins}m"
+                context['last_restart'] = start_naive.strftime('%Y-%m-%d %H:%M UTC') if hasattr(start_naive, 'strftime') else str(start_naive)
+            else:
+                context['uptime_str'] = None
+                context['last_restart'] = None
+        except Exception:
+            context['uptime_str'] = None
+            context['last_restart'] = None
+
+        # Connections
+        try:
+            cur.execute("SELECT count(*) FROM pg_stat_activity;")
+            current_conn = cur.fetchone()[0] or 0
+            cur.execute("SELECT current_setting('max_connections')::int;")
+            max_conn = cur.fetchone()[0] or 100
+            usage_pct = round(100 * current_conn / max_conn, 1) if max_conn else 0
+            context['connections_detail'] = {
+                'current': current_conn,
+                'max': max_conn,
+                'connection_usage_pct': usage_pct,
+            }
+        except Exception:
+            context['connections_detail'] = None
+
+        # Databases list with sizes
+        try:
+            cur.execute("""
+                SELECT datname, pg_database_size(oid) AS size
+                FROM pg_database
+                WHERE datistemplate = false
+                ORDER BY datname
+            """)
+            rows = cur.fetchall()
+            db_list = []
+            total_bytes = 0
+            for r in rows:
+                name = r[0]
+                size_bytes = r[1] or 0
+                total_bytes += size_bytes
+                size_mb = round(size_bytes / (1024 * 1024), 2)
+                db_list.append({'name': name, 'size_mb': size_mb})
+            context['databases'] = db_list
+            context['total_size_mb'] = round(total_bytes / (1024 * 1024), 2)
+            context['total_size_gb'] = round(context['total_size_mb'] / 1024, 2)
+        except Exception:
+            pass
+
+        # pg_stat_database (current db) for cache hit ratio and transaction/tuple stats
+        try:
+            cur.execute("""
+                SELECT numbackends, xact_commit, xact_rollback, blks_read, blks_hit,
+                       tup_returned, tup_fetched, tup_inserted, tup_updated, tup_deleted
+                FROM pg_stat_database WHERE datname = current_database()
+            """)
+            row = cur.fetchone()
+            if row:
+                blks_read = row[3] or 0
+                blks_hit = row[4] or 0
+                total_blks = blks_hit + blks_read
+                cache_hit_pct = round(100 * blks_hit / total_blks, 1) if total_blks else None
+                context['cache_hit_pct'] = cache_hit_pct
+                context['transaction_stats'] = {
+                    'xact_commit': row[1],
+                    'xact_rollback': row[2],
+                }
+                context['tuple_stats'] = {
+                    'tup_returned': row[5],
+                    'tup_fetched': row[6],
+                    'tup_inserted': row[7],
+                    'tup_updated': row[8],
+                    'tup_deleted': row[9],
+                }
+            else:
+                context['cache_hit_pct'] = None
+                context['transaction_stats'] = None
+                context['tuple_stats'] = None
+        except Exception:
+            context['cache_hit_pct'] = None
+            context['transaction_stats'] = None
+            context['tuple_stats'] = None
+
+        # Activity counts and list
+        try:
+            cur.execute("""
+                SELECT state, count(*) FROM pg_stat_activity GROUP BY state
+            """)
+            counts = {r[0] or 'null': r[1] for r in cur.fetchall()}
+            context['activity_counts'] = counts
+            cur.execute("""
+                SELECT pid, usename, datname, state, left(query, 200) AS query, state_change
+                FROM pg_stat_activity WHERE pid <> pg_backend_pid()
+                ORDER BY state_change NULLS LAST
+                LIMIT 50
+            """)
+            cols = [d[0] for d in cur.description]
+            context['activity'] = [dict(zip(cols, row)) for row in cur.fetchall()]
+        except Exception:
+            context['activity'] = []
+            context['activity_counts'] = None
+
+        # Locks (blocking)
+        try:
+            cur.execute("""
+                SELECT l.pid, l.relation::regclass, l.mode, l.granted, a.query
+                FROM pg_locks l
+                LEFT JOIN pg_stat_activity a ON l.pid = a.pid
+                WHERE NOT l.granted
+                LIMIT 50
+            """)
+            cols = [d[0] for d in cur.description]
+            context['locks'] = [dict(zip(cols, row)) for row in cur.fetchall()]
+        except Exception:
+            pass
+
+        # Settings
+        try:
+            cur.execute("""
+                SELECT name, setting, unit FROM pg_settings
+                WHERE name IN ('shared_buffers', 'work_mem', 'maintenance_work_mem', 'listen_addresses')
+            """)
+            context['settings'] = {r[0]: (r[1], r[2] or '') for r in cur.fetchall()}
+        except Exception:
+            context['settings'] = None
+
+        # Replication (optional)
+        try:
+            cur.execute("SELECT * FROM pg_stat_replication LIMIT 10")
+            cols = [d[0] for d in cur.description]
+            repl = [dict(zip(cols, row)) for row in cur.fetchall()]
+            context['replication'] = repl if repl else None
+        except Exception:
+            context['replication'] = None
+
+        # Health summary
+        context['health_summary'] = {
+            'uptime': context.get('uptime_str'),
+            'last_restart': context.get('last_restart'),
+            'host_name': conn.host,
+            'version': context.get('version', 'NA'),
+            'connection_usage_pct': context.get('connections_detail', {}).get('connection_usage_pct'),
+            'cache_usage_pct': context.get('cache_hit_pct'),
+            'total_databases': len(context.get('databases', [])),
+            'total_size_mb': context.get('total_size_mb'),
+            'total_size_gb': context.get('total_size_gb'),
+            'current_connections': context.get('connections_detail', {}).get('current'),
+            'max_connections': context.get('connections_detail', {}).get('max'),
+        }
+        context['success_msg'] = 'Connection successful!'
+
+        # Chart data
+        try:
+            conn_detail = context.get('connections_detail') or {}
+            chart_dict = {
+                'connection_pct': conn_detail.get('connection_usage_pct'),
+                'cache_pct': context.get('cache_hit_pct'),
+                'db_sizes': [{'name': d['name'], 'size_mb': d['size_mb']} for d in context.get('databases', [])],
+            }
+            txn = context.get('transaction_stats') or {}
+            chart_dict['transactions'] = {
+                'labels': ['xact_commit', 'xact_rollback'],
+                'values': [txn.get('xact_commit') or 0, txn.get('xact_rollback') or 0],
+            }
+            tup = context.get('tuple_stats') or {}
+            chart_dict['tuples'] = {
+                'labels': ['returned', 'fetched', 'inserted', 'updated', 'deleted'],
+                'values': [
+                    tup.get('tup_returned') or 0,
+                    tup.get('tup_fetched') or 0,
+                    tup.get('tup_inserted') or 0,
+                    tup.get('tup_updated') or 0,
+                    tup.get('tup_deleted') or 0,
+                ],
+            }
+            context['chart_data'] = json.dumps(chart_dict)
+        except Exception:
+            pass
+
+        cur.close()
+        pg_conn.close()
+
+    except Exception as e:
+        context['error'] = f'Error connecting to PostgreSQL: {str(e)}'
+
+    return render(request, 'postgres_dashboard_detail.html', context)
+
+
+@login_required
+def postgres_database_tables(request, connection_id, database_name):
+    from django.shortcuts import get_object_or_404
+
+    conn = get_object_or_404(PostgresConnection, id=connection_id)
+    context = {
+        'connection': conn,
+        'database_name': database_name,
+        'tables': [],
+        'error': '',
+    }
+
+    try:
+        import psycopg2
+        conn_params = {
+            'host': conn.host,
+            'port': conn.port or 5432,
+            'dbname': database_name,
+            'connect_timeout': 5,
+        }
+        if conn.username:
+            conn_params['user'] = conn.username
+        if conn.password:
+            conn_params['password'] = conn.password
+        if conn.sslmode:
+            conn_params['sslmode'] = conn.sslmode
+
+        pg_conn = psycopg2.connect(**conn_params)
+        pg_conn.set_session(readonly=True)
+        cur = pg_conn.cursor()
+
+        cur.execute("""
+            SELECT n.nspname AS schema_name, c.relname AS table_name,
+                   pg_total_relation_size(c.oid) AS size_bytes,
+                   c.reltuples::bigint AS approx_rows
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind = 'r'
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+            ORDER BY n.nspname, c.relname
+        """)
+        for row in cur.fetchall():
+            size_mb = round((row[2] or 0) / (1024 * 1024), 2)
+            context['tables'].append({
+                'schema': row[0],
+                'table_name': row[1],
+                'size_mb': size_mb,
+                'approx_rows': int(row[3]) if row[3] is not None else None,
+            })
+
+        cur.close()
+        pg_conn.close()
+    except Exception as e:
+        context['error'] = str(e)
+
+    return render(request, 'postgres_database_tables.html', context)
+
+
+@login_required
+def clickhouse_dashboard(request):
+    from django.shortcuts import redirect
+
+    if request.method == 'POST':
+        name = request.POST.get('name', '').strip()
+        host = request.POST.get('host', '').strip()
+        port = request.POST.get('port', '').strip() or '9000'
+        database = request.POST.get('database', '').strip() or 'default'
+        username = request.POST.get('username', '').strip()
+        password = request.POST.get('password', '')
+        protocol = request.POST.get('protocol', 'native').strip() or 'native'
+
+        if not name or not host:
+            return render(request, 'clickhouse_dashboard.html', {
+                'error': 'Connection Name and Host are required.',
+                'connections': ClickhouseConnection.objects.all(),
+            })
+
+        try:
+            ClickhouseConnection.objects.create(
+                name=name,
+                host=host,
+                port=int(port) if port else 9000,
+                database=database,
+                username=username,
+                password=password,
+                protocol=protocol,
+            )
+            return redirect('clickhouse_dashboard')
+        except Exception as e:
+            return render(request, 'clickhouse_dashboard.html', {
+                'error': f'Failed to save connection: {str(e)}',
+                'connections': ClickhouseConnection.objects.all(),
+            })
+
+    connections = ClickhouseConnection.objects.all()
+    return render(request, 'clickhouse_dashboard.html', {'connections': connections})
+
+
+@login_required
+def clickhouse_connection_delete(request, connection_id):
+    from django.shortcuts import redirect, get_object_or_404
+
+    conn = get_object_or_404(ClickhouseConnection, id=connection_id)
+    if request.method == 'POST':
+        conn.delete()
+        return redirect('clickhouse_dashboard')
+    return redirect('clickhouse_dashboard')
+
+
+@login_required
+def clickhouse_dashboard_detail(request, connection_id):
+    import json
+    from datetime import datetime, timedelta
+    from django.shortcuts import get_object_or_404
+
+    conn = get_object_or_404(ClickhouseConnection, id=connection_id)
+
+    context = {
+        'error': '',
+        'connection': conn,
+        'databases': [],
+        'health_summary': None,
+        'connections_detail': None,
+        'memory': None,
+        'events': None,
+        'asynchronous_metrics': None,
+        'long_running_queries': [],
+        'replication': None,
+        'chart_data': '{}',
+        'total_size_mb': 0,
+        'total_size_gb': 0,
+    }
+
+    def _execute_queries_native(ch_conn):
+        from clickhouse_driver import Client
+
+        client = Client(
+            host=ch_conn.host,
+            port=ch_conn.port or 9000,
+            user=ch_conn.username or 'default',
+            password=ch_conn.password or '',
+            database=ch_conn.database or 'default',
+            connect_timeout=5,
+            send_receive_timeout=5,
+        )
+
+        def q(sql):
+            return client.execute(sql)
+
+        return client, q
+
+    def _execute_queries_http(ch_conn):
+        import clickhouse_connect
+
+        client = clickhouse_connect.get_client(
+            host=ch_conn.host,
+            port=ch_conn.port or 8123,
+            username=ch_conn.username or 'default',
+            password=ch_conn.password or '',
+            database=ch_conn.database or 'default',
+            connect_timeout=5,
+            send_receive_timeout=10,
+        )
+
+        def q(sql):
+            result = client.query(sql)
+            return result.result_rows or []
+
+        return client, q
+
+    try:
+        # Build client based on protocol
+        if conn.protocol == 'http':
+            client, q = _execute_queries_http(conn)
+        else:
+            client, q = _execute_queries_native(conn)
+
+        # Version
+        try:
+            rows = q('SELECT version()')
+            context['version'] = rows[0][0] if rows else 'NA'
+        except Exception:
+            context['version'] = 'NA'
+
+        # Uptime and last restart
+        uptime_seconds = None
+        try:
+            rows = q('SELECT uptime()')
+            if rows and rows[0]:
+                uptime_seconds = int(rows[0][0])
+        except Exception:
+            # Fallback to asynchronous metrics if uptime() is unavailable
+            try:
+                rows = q("SELECT value FROM system.asynchronous_metrics WHERE metric = 'Uptime'")
+                if rows and rows[0]:
+                    uptime_seconds = int(rows[0][0])
+            except Exception:
+                uptime_seconds = None
+
+        uptime_str = None
+        last_restart = None
+        if uptime_seconds is not None:
+            try:
+                days, r = divmod(uptime_seconds, 86400)
+                hours, r = divmod(r, 3600)
+                mins, secs = divmod(r, 60)
+                if days > 0:
+                    uptime_str = f"{int(days)}d {int(hours)}h {int(mins)}m"
+                elif hours > 0:
+                    uptime_str = f"{int(hours)}h {int(mins)}m"
+                else:
+                    uptime_str = f"{int(mins)}m {int(secs)}s"
+                last_restart = (datetime.utcnow() - timedelta(seconds=uptime_seconds)).strftime('%Y-%m-%d %H:%M UTC')
+            except Exception:
+                uptime_str = None
+                last_restart = None
+
+        # Basic server info
+        host_name = conn.host
+        replication_state = 'STANDALONE'
+
+        # Databases overview and sizes
+        try:
+            rows = q("""
+                SELECT
+                    d.name AS database,
+                    (SELECT count() FROM system.tables t WHERE t.database = d.name) AS tables_count,
+                    (SELECT round(coalesce(sum(bytes_on_disk), 0) / 1048576, 2) FROM system.parts p WHERE p.database = d.name AND p.active) AS size_mb
+                FROM system.databases d
+                ORDER BY d.name
+            """)
+            db_list = []
+            total_size_mb = 0.0
+            total_tables = 0
+            for row in rows:
+                db_name = row[0]
+                tables_count = int(row[1] or 0)
+                size_mb = float(row[2] or 0.0)
+                total_size_mb += size_mb
+                total_tables += tables_count
+                db_list.append({
+                    'name': db_name,
+                    'tables_count': tables_count,
+                    'size_mb': size_mb,
+                })
+            context['databases'] = db_list
+            context['total_size_mb'] = round(total_size_mb, 2)
+            context['total_size_gb'] = round(total_size_mb / 1024, 2)
+            context['total_tables'] = total_tables
+        except Exception:
+            pass
+
+        # Metrics from system.metrics
+        metrics = {}
+        try:
+            rows = q("""
+                SELECT metric, value
+                FROM system.metrics
+                WHERE metric IN (
+                    'TCPConnection',
+                    'HTTPConnection',
+                    'Query',
+                    'SelectQuery',
+                    'InsertQuery',
+                    'FailedQuery',
+                    'Read',
+                    'WrittenBytes'
+                )
+            """)
+            for m, v in rows:
+                metrics[str(m)] = float(v)
+            context['metrics'] = metrics
+        except Exception:
+            context['metrics'] = None
+
+        # Asynchronous metrics (for memory / cache)
+        async_metrics = {}
+        try:
+            rows = q("""
+                SELECT metric, value
+                FROM system.asynchronous_metrics
+                WHERE metric IN (
+                    'MemoryTracking',
+                    'UncompressedCacheBytes',
+                    'MarkCacheBytes',
+                    'MaxPartCountForPartition'
+                )
+            """)
+            for m, v in rows:
+                async_metrics[str(m)] = float(v)
+            context['asynchronous_metrics'] = async_metrics
+        except Exception:
+            context['asynchronous_metrics'] = None
+
+        # Simple memory summary in MB
+        memory_mb = None
+        if async_metrics.get('MemoryTracking') is not None:
+            memory_mb = round(async_metrics['MemoryTracking'] / (1024 * 1024), 2)
+        context['memory'] = {
+            'memory_tracking_mb': memory_mb,
+            'uncompressed_cache_mb': round(async_metrics.get('UncompressedCacheBytes', 0) / (1024 * 1024), 2)
+            if async_metrics else None,
+            'mark_cache_mb': round(async_metrics.get('MarkCacheBytes', 0) / (1024 * 1024), 2)
+            if async_metrics else None,
+        }
+
+        # Events (queries, inserts, errors)
+        events = {}
+        try:
+            rows = q("""
+                SELECT event, value
+                FROM system.events
+                WHERE event IN (
+                    'Query',
+                    'SelectQuery',
+                    'InsertQuery',
+                    'FailedQuery'
+                )
+            """)
+            for e_name, v in rows:
+                events[str(e_name)] = float(v)
+            context['events'] = events
+        except Exception:
+            context['events'] = None
+
+        # Long-running queries (>= 1s)
+        try:
+            rows = q("""
+                SELECT
+                    query_id,
+                    user,
+                    database,
+                    elapsed,
+                    left(query, 200) AS query
+                FROM system.processes
+                WHERE elapsed >= 1
+                ORDER BY elapsed DESC
+                LIMIT 50
+            """)
+            long_running = []
+            for r in rows:
+                long_running.append({
+                    'query_id': r[0],
+                    'user': r[1],
+                    'database': r[2],
+                    'elapsed': r[3],
+                    'query': r[4],
+                })
+            context['long_running_queries'] = long_running
+        except Exception:
+            context['long_running_queries'] = []
+
+        # Replication summary (if any)
+        try:
+            rows = q("""
+                SELECT database, table, is_leader, is_readonly, absolute_delay
+                FROM system.replicas
+                LIMIT 20
+            """)
+            replicas = []
+            for r in rows:
+                replicas.append({
+                    'database': r[0],
+                    'table': r[1],
+                    'is_leader': r[2],
+                    'is_readonly': r[3],
+                    'absolute_delay': r[4],
+                })
+            context['replication'] = replicas if replicas else None
+            if replicas:
+                replication_state = 'REPLICATED'
+        except Exception:
+            context['replication'] = None
+
+        # Health summary
+        connection_usage_pct = None
+        if metrics.get('TCPConnection') or metrics.get('HTTPConnection'):
+            current_conn = (metrics.get('TCPConnection') or 0) + (metrics.get('HTTPConnection') or 0)
+            connection_usage_pct = 0.0 if current_conn == 0 else None
+
+        context['health_summary'] = {
+            'uptime': uptime_str,
+            'last_restart': last_restart,
+            'host_name': host_name,
+            'version': context.get('version', 'NA'),
+            'replication_state': replication_state,
+            'connection_usage_pct': connection_usage_pct,
+            'cache_usage_pct': None,
+            'total_databases': len(context.get('databases', [])),
+            'total_tables': context.get('total_tables', 0),
+            'total_size_mb': context.get('total_size_mb'),
+            'total_size_gb': context.get('total_size_gb'),
+        }
+        context['connections_detail'] = {
+            'tcp_connections': metrics.get('TCPConnection') if metrics else None,
+            'http_connections': metrics.get('HTTPConnection') if metrics else None,
+            'connection_usage_pct': connection_usage_pct,
+        }
+
+        # Chart data for UI
+        try:
+            chart_dict = {
+                'connection_pct': connection_usage_pct,
+                'db_sizes': [
+                    {'name': d['name'], 'size_mb': d['size_mb']} for d in context.get('databases', [])
+                ],
+                'queries': {
+                    'labels': ['Query', 'SelectQuery', 'InsertQuery', 'FailedQuery'],
+                    'values': [
+                        events.get('Query') if events else 0,
+                        events.get('SelectQuery') if events else 0,
+                        events.get('InsertQuery') if events else 0,
+                        events.get('FailedQuery') if events else 0,
+                    ],
+                },
+                'memory': {
+                    'labels': ['MemoryTracking (MB)', 'Uncompressed cache (MB)', 'Mark cache (MB)'],
+                    'values': [
+                        context['memory'].get('memory_tracking_mb') or 0,
+                        context['memory'].get('uncompressed_cache_mb') or 0,
+                        context['memory'].get('mark_cache_mb') or 0,
+                    ],
+                },
+            }
+            context['chart_data'] = json.dumps(chart_dict)
+        except Exception:
+            pass
+
+        context['success_msg'] = 'Connection successful!'
+        try:
+            if hasattr(client, 'disconnect'):
+                client.disconnect()
+            elif hasattr(client, 'close'):
+                client.close()
+        except Exception:
+            pass
+
+    except Exception as e:
+        context['error'] = f'Error connecting to ClickHouse: {str(e)}'
+
+    return render(request, 'clickhouse_dashboard_detail.html', context)
+
+
+@login_required
+def clickhouse_database_tables(request, connection_id, database_name):
+    from django.shortcuts import get_object_or_404
+
+    conn = get_object_or_404(ClickhouseConnection, id=connection_id)
+    context = {
+        'connection': conn,
+        'database_name': database_name,
+        'tables': [],
+        'error': '',
+    }
+
+    try:
+        if conn.protocol == 'http':
+            import clickhouse_connect
+            client = clickhouse_connect.get_client(
+                host=conn.host,
+                port=conn.port or 8123,
+                username=conn.username or 'default',
+                password=conn.password or '',
+                database=database_name,
+                connect_timeout=5,
+                send_receive_timeout=10,
+            )
+            result = client.query(
+                """
+                SELECT
+                    name,
+                    engine,
+                    total_rows,
+                    round(total_bytes / 1048576, 2) AS size_mb
+                FROM system.tables
+                WHERE database = %(db)s
+                ORDER BY name
+                """,
+                parameters={'db': database_name},
+            )
+            rows = result.result_rows or []
+        else:
+            from clickhouse_driver import Client
+            client = Client(
+                host=conn.host,
+                port=conn.port or 9000,
+                user=conn.username or 'default',
+                password=conn.password or '',
+                database=database_name,
+                connect_timeout=5,
+                send_receive_timeout=5,
+            )
+            rows = client.execute(
+                """
+                SELECT
+                    name,
+                    engine,
+                    total_rows,
+                    round(total_bytes / 1048576, 2) AS size_mb
+                FROM system.tables
+                WHERE database = %(db)s
+                ORDER BY name
+                """,
+                {'db': database_name},
+            )
+
+        for r in rows:
+            context['tables'].append({
+                'table_name': r[0],
+                'engine': r[1],
+                'rows': r[2],
+                'size_mb': r[3],
+            })
+
+        try:
+            if hasattr(client, 'disconnect'):
+                client.disconnect()
+            elif hasattr(client, 'close'):
+                client.close()
+        except Exception:
+            pass
+
+    except Exception as e:
+        context['error'] = str(e)
+
+    return render(request, 'clickhouse_database_tables.html', context)

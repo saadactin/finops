@@ -1,0 +1,1008 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Mongo Dashboard</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@500&display=swap');
+
+        :root {
+            --bg: #f0f5fb;
+            --bg-soft: #f7fafd;
+            --card: #ffffff;
+            --text: #122033;
+            --muted: #5f7187;
+            --line: #d9e4f0;
+            --brand: #0e466f;
+            --brand-2: #117e7d;
+            --brand-mongo: #47A248;
+            --ok: #0f9f5a;
+            --bad: #d93f36;
+            --warn: #c98a09;
+            --shadow: 0 8px 20px rgba(16, 41, 69, 0.08);
+        }
+
+        body {
+            margin: 0;
+            font-family: 'Space Grotesk', sans-serif;
+            background:
+                radial-gradient(circle at 8% 8%, #d9eaf9 0, transparent 35%),
+                radial-gradient(circle at 88% 20%, #d4f2ef 0, transparent 32%),
+                var(--bg);
+            color: var(--text);
+            min-height: 100vh;
+        }
+
+        body.dark {
+            --bg: #0b1220;
+            --bg-soft: #0f1a2b;
+            --card: #121d33;
+            --text: #dce8fb;
+            --muted: #98abc7;
+            --line: #243754;
+            --brand: #2a7baa;
+            --brand-2: #23b3a4;
+            --shadow: 0 12px 26px rgba(0, 0, 0, 0.35);
+        }
+
+        .header {
+            background: linear-gradient(120deg, var(--brand-mongo), var(--brand-2));
+            color: #fff;
+            padding: 12px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+            box-shadow: var(--shadow);
+        }
+
+        .header-links {
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+            justify-content: flex-end;
+        }
+
+        .header h1 {
+            margin: 0;
+            font-size: 20px;
+            letter-spacing: 0.15px;
+        }
+
+        .header .meta {
+            font-size: 11px;
+            color: rgba(238, 250, 255, 0.9);
+        }
+
+        .header a {
+            color: #fff;
+            text-decoration: none;
+            font-weight: 700;
+            border: 1px solid rgba(255, 255, 255, .45);
+            padding: 5px 8px;
+            border-radius: 7px;
+            font-size: 11px;
+            line-height: 1.1;
+            transition: all .2s ease;
+        }
+
+        .header a:hover {
+            background: rgba(255, 255, 255, .16);
+            transform: translateY(-1px);
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 24px auto;
+            padding: 0 16px 24px;
+        }
+
+        .panel {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            box-shadow: var(--shadow);
+            padding: 20px;
+            margin-bottom: 20px;
+        }
+
+        .panel-title {
+            margin: 0 0 16px 0;
+            color: var(--brand);
+            font-size: 18px;
+        }
+
+        .error-message {
+            background-color: #fee2e2;
+            color: #991b1b;
+            border-left: 4px solid var(--bad);
+            padding: 12px 16px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            font-size: 14px;
+            font-weight: 700;
+        }
+
+        .connection-form {
+            display: flex;
+            gap: 12px;
+            align-items: flex-end;
+            flex-wrap: wrap;
+        }
+
+        .input-group {
+            flex-grow: 1;
+            min-width: 300px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .input-group label {
+            font-size: 12px;
+            font-weight: 700;
+            color: var(--muted);
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+        }
+
+        .input-group input {
+            padding: 10px 14px;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            background: var(--bg-soft);
+            color: var(--text);
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 14px;
+        }
+
+        .input-group input:focus {
+            outline: none;
+            border-color: var(--brand-mongo);
+            box-shadow: 0 0 0 3px rgba(71, 162, 72, 0.15);
+        }
+
+        button.btn-connect {
+            padding: 10px 20px;
+            height: 41px;
+            border: none;
+            border-radius: 8px;
+            background: linear-gradient(120deg, var(--brand-mongo), var(--brand-2));
+            color: #fff;
+            font-weight: 700;
+            font-family: 'Space Grotesk', sans-serif;
+            font-size: 14px;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+
+        button.btn-connect:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 16px rgba(71, 162, 72, 0.2);
+        }
+
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+
+        .stat {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            padding: 16px;
+            box-shadow: var(--shadow);
+            border-left: 4px solid var(--brand-mongo);
+            animation: rise .25s ease;
+        }
+
+        @keyframes rise {
+            from {
+                opacity: .8;
+                transform: translateY(4px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .stat .k {
+            font-size: 12px;
+            text-transform: uppercase;
+            color: var(--muted);
+            letter-spacing: .4px;
+            font-weight: 700;
+        }
+
+        .stat .v {
+            margin-top: 8px;
+            font-size: 24px;
+            font-weight: 700;
+            color: var(--text);
+            line-height: 1;
+        }
+
+        .data-table-container {
+            overflow-x: auto;
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            margin-bottom: 24px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        th,
+        td {
+            padding: 12px 16px;
+            border-bottom: 1px solid var(--line);
+            font-size: 13px;
+            text-align: left;
+        }
+
+        th {
+            background: color-mix(in srgb, var(--card) 60%, rgba(71, 162, 72, 0.1));
+            color: var(--muted);
+            position: sticky;
+            top: 0;
+            text-transform: uppercase;
+            letter-spacing: .45px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+
+        tr:hover {
+            background: color-mix(in srgb, var(--bg-soft) 80%, #ffffff);
+        }
+
+        .db-name {
+            font-weight: 700;
+            color: var(--brand-mongo);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .db-icon {
+            display: inline-flex;
+            width: 24px;
+            height: 24px;
+            align-items: center;
+            justify-content: center;
+            background: color-mix(in srgb, var(--brand-mongo) 15%, transparent);
+            border-radius: 6px;
+        }
+
+        .numeric {
+            text-align: right;
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        th.numeric-header {
+            text-align: right;
+        }
+
+        .data-table-container.scrollable {
+            max-height: 320px;
+            overflow-y: auto;
+        }
+
+        .diag-stat {
+            display: inline-block;
+            margin-right: 20px;
+            margin-bottom: 8px;
+        }
+        .diag-stat .k { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+        .diag-stat .v { font-size: 16px; font-weight: 700; font-family: 'JetBrains Mono', monospace; }
+
+        .charts-section { margin-bottom: 24px; }
+        .charts-section .section-title { margin: 0 0 16px 0; color: var(--brand); font-size: 20px; }
+        .chart-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
+        @media (max-width: 900px) { .chart-grid { grid-template-columns: 1fr; } }
+        .chart-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; box-shadow: var(--shadow); }
+        .chart-card .chart-title { font-size: 13px; font-weight: 700; color: var(--muted); margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.4px; }
+        .chart-card canvas { max-height: 220px; width: 100% !important; }
+        .metrics-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+        @media (max-width: 900px) { .metrics-grid { grid-template-columns: 1fr; } }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+
+<body>
+    <div class="header">
+        <div>
+            <h1>ActMon - MongoDB Connect</h1>
+            <div class="meta">Connection: {{ connection.name }} ({{ connection.host }})</div>
+        </div>
+        <div class="header-links">
+            <a href="{% url 'dashboard' %}" style="margin-right:8px;">Dashboard</a>
+            <a href="#" style="margin-right:8px;" onclick="toggleTheme();return false;">Theme</a>
+        </div>
+    </div>
+
+    <div class="container">
+        {% if error %}
+        <div class="error-message">
+            ⚠️ {{ error }}
+        </div>
+        {% endif %}
+
+        {% if success_msg %}
+        <div class="error-message"
+            style="background-color: #d1fae5; color: #065f46; border-left-color: var(--brand-mongo);">
+            ✅ {{ success_msg }}
+        </div>
+        {% endif %}
+
+        <div style="margin-bottom: 20px;">
+            <a href="{% url 'mongo_dashboard' %}" class="btn-connect"
+                style="padding: 8px 16px; font-size: 14px; text-decoration: none; display: inline-block;">&larr; Back to
+                Connections</a>
+        </div>
+
+        {% if not error %}
+        <!-- 1. Health Summary (Top Cards) -->
+        {% if health_summary %}
+        <div class="panel">
+            <h2 class="panel-title">Health Summary</h2>
+            <div class="stats">
+                {% if health_summary.uptime %}
+                <div class="stat">
+                    <div class="k">Uptime</div>
+                    <div class="v">{{ health_summary.uptime }}</div>
+                </div>
+                {% endif %}
+                {% if health_summary.last_restart %}
+                <div class="stat">
+                    <div class="k">Last Restart</div>
+                    <div class="v" style="font-size: 14px;">{{ health_summary.last_restart }}</div>
+                </div>
+                {% endif %}
+                {% if health_summary.host_name %}
+                <div class="stat">
+                    <div class="k">Host Name</div>
+                    <div class="v" style="font-size: 14px;">{{ health_summary.host_name }}</div>
+                </div>
+                {% endif %}
+                <div class="stat">
+                    <div class="k">MongoDB Version</div>
+                    <div class="v">{{ health_summary.version|default:server_info.version }}</div>
+                </div>
+                <div class="stat">
+                    <div class="k">Replication State</div>
+                    <div class="v">{{ health_summary.replication_state|default:"NA" }}</div>
+                </div>
+                {% if health_summary.connection_usage_pct is not None %}
+                <div class="stat">
+                    <div class="k">Connections Usage %</div>
+                    <div class="v">{{ health_summary.connection_usage_pct }}%</div>
+                </div>
+                {% endif %}
+                {% if health_summary.cache_usage_pct is not None %}
+                <div class="stat">
+                    <div class="k">Cache Usage %</div>
+                    <div class="v">{{ health_summary.cache_usage_pct }}%</div>
+                </div>
+                {% endif %}
+                <div class="stat">
+                    <div class="k">Total Databases</div>
+                    <div class="v">{{ databases|length }}</div>
+                </div>
+                <div class="stat">
+                    <div class="k">Total Collections</div>
+                    <div class="v">{{ total_collections|default:0 }}</div>
+                </div>
+                <div class="stat">
+                    <div class="k">Total Size</div>
+                    <div class="v">{% if total_size_gb >= 1 %}{{ total_size_gb }} GB{% else %}{{ total_size_mb }} MB{% endif %}</div>
+                </div>
+                {% if server_info.connections_current is not None %}
+                <div class="stat">
+                    <div class="k">Current Connections</div>
+                    <div class="v">{{ server_info.connections_current }} / {{ server_info.connections_available|default_if_none:"—" }} avail</div>
+                </div>
+                {% endif %}
+                {% if server_info.storage_engine %}
+                <div class="stat">
+                    <div class="k">Storage Engine</div>
+                    <div class="v">{{ server_info.storage_engine }}</div>
+                </div>
+                {% endif %}
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- 2. Databases Overview -->
+        <div class="panel">
+            <h2 class="panel-title">Databases Overview</h2>
+            <div class="data-table-container">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Database Name</th>
+                            <th class="numeric-header">Collections Count</th>
+                            <th class="numeric-header">Size (MB)</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for db in databases %}
+                        <tr>
+                            <td>
+                                <div class="db-name">
+                                    <span class="db-icon">🗄️</span>
+                                    {{ db.name }}
+                                </div>
+                            </td>
+                            <td class="numeric">{{ db.collections_count }}</td>
+                            <td class="numeric">{{ db.size_mb }}</td>
+                            <td>
+                                <a href="{% url 'mongo_database_collections' connection.id db.name %}" class="btn-connect"
+                                    style="padding: 4px 12px; font-size: 12px; text-decoration: none;">View Collections</a>
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="4" style="text-align:center; padding: 24px; color: var(--muted);">
+                                No databases returned or insufficient permissions.
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Charts & metrics -->
+        <div class="charts-section panel">
+            <h2 class="panel-title">Charts &amp; Metrics</h2>
+            <div class="chart-grid">
+                <div class="chart-card">
+                    <div class="chart-title">Connections usage %</div>
+                    <canvas id="chartConnPct"></canvas>
+                </div>
+                <div class="chart-card">
+                    <div class="chart-title">Cache usage %</div>
+                    <canvas id="chartCachePct"></canvas>
+                </div>
+                <div class="chart-card">
+                    <div class="chart-title">Opcounters</div>
+                    <canvas id="chartOpcounters"></canvas>
+                </div>
+                <div class="chart-card">
+                    <div class="chart-title">Memory (MB)</div>
+                    <canvas id="chartMemory"></canvas>
+                </div>
+                <div class="chart-card">
+                    <div class="chart-title">Network (bytes)</div>
+                    <canvas id="chartNetwork"></canvas>
+                </div>
+                <div class="chart-card">
+                    <div class="chart-title">WiredTiger cache</div>
+                    <canvas id="chartWiredTiger"></canvas>
+                </div>
+                <div class="chart-card">
+                    <div class="chart-title">Database size (MB)</div>
+                    <canvas id="chartDbSizes"></canvas>
+                </div>
+                <div class="chart-card">
+                    <div class="chart-title">Collection hotspots</div>
+                    <canvas id="chartHotspots"></canvas>
+                </div>
+            </div>
+        </div>
+
+        <!-- Metric panels grid -->
+        <div class="metrics-grid">
+        <!-- 3. Connections & Capacity -->
+        {% if connections_detail %}
+        <div class="panel">
+            <h2 class="panel-title">Connections &amp; Capacity</h2>
+            <div style="display: flex; flex-wrap: wrap; gap: 16px;">
+                <div class="diag-stat"><span class="k">current</span><br><span class="v">{{ connections_detail.current|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">available</span><br><span class="v">{{ connections_detail.available|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">totalCreated</span><br><span class="v">{{ connections_detail.totalCreated|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">rejected</span><br><span class="v">{{ connections_detail.rejected|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">connection_usage %</span><br><span class="v">{{ connections_detail.connection_usage_pct|default_if_none:"—" }}%</span></div>
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- 3. Memory Usage -->
+        {% if mem %}
+        <div class="panel">
+            <h2 class="panel-title">Memory Usage</h2>
+            <div style="display: flex; flex-wrap: wrap; gap: 16px;">
+                <div class="diag-stat"><span class="k">resident (MB)</span><br><span class="v">{{ mem.resident_mb }}</span></div>
+                <div class="diag-stat"><span class="k">virtual (MB)</span><br><span class="v">{{ mem.virtual_mb }}</span></div>
+                <div class="diag-stat"><span class="k">mapped (MB)</span><br><span class="v">{{ mem.mapped_mb }}</span></div>
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- 4. Global Lock & Concurrency -->
+        {% if global_lock %}
+        <div class="panel">
+            <h2 class="panel-title">Global Lock &amp; Concurrency</h2>
+            <div style="display: flex; flex-wrap: wrap; gap: 16px;">
+                <div class="diag-stat"><span class="k">activeClients.readers</span><br><span class="v">{{ global_lock.activeClients_readers|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">activeClients.writers</span><br><span class="v">{{ global_lock.activeClients_writers|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">currentQueue.readers</span><br><span class="v">{{ global_lock.currentQueue_readers|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">currentQueue.writers</span><br><span class="v">{{ global_lock.currentQueue_writers|default_if_none:"—" }}</span></div>
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- 5. Transactions -->
+        {% if transactions %}
+        <div class="panel">
+            <h2 class="panel-title">Transactions</h2>
+            <div style="display: flex; flex-wrap: wrap; gap: 16px;">
+                <div class="diag-stat"><span class="k">currentActive</span><br><span class="v">{{ transactions.currentActive|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">currentInactive</span><br><span class="v">{{ transactions.currentInactive|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">totalCommitted</span><br><span class="v">{{ transactions.totalCommitted|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">totalAborted</span><br><span class="v">{{ transactions.totalAborted|default_if_none:"—" }}</span></div>
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- 6. Cursor Metrics (from extra_metrics.cursor) -->
+        {% if extra_metrics and extra_metrics.cursor %}
+        <div class="panel">
+            <h2 class="panel-title">Cursor Metrics</h2>
+            <div style="display: flex; flex-wrap: wrap; gap: 16px;">
+                {% for k, v in extra_metrics.cursor.items %}
+                <div class="diag-stat"><span class="k">{{ k }}</span><br><span class="v">{{ v }}</span></div>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- 7. Network Traffic -->
+        {% if network %}
+        <div class="panel">
+            <h2 class="panel-title">Network Traffic</h2>
+            <div style="display: flex; flex-wrap: wrap; gap: 16px;">
+                <div class="diag-stat"><span class="k">bytesIn</span><br><span class="v">{{ network.bytesIn|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">bytesOut</span><br><span class="v">{{ network.bytesOut|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">numRequests</span><br><span class="v">{{ network.numRequests|default_if_none:"—" }}</span></div>
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- 8. Assertions (Errors) -->
+        {% if asserts %}
+        <div class="panel">
+            <h2 class="panel-title">Assertions (Errors)</h2>
+            <div style="display: flex; flex-wrap: wrap; gap: 16px;">
+                <div class="diag-stat"><span class="k">regular</span><br><span class="v">{{ asserts.regular|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">warning</span><br><span class="v">{{ asserts.warning|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">msg</span><br><span class="v">{{ asserts.msg|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">user</span><br><span class="v">{{ asserts.user|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">rollovers</span><br><span class="v">{{ asserts.rollovers|default_if_none:"—" }}</span></div>
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- 9. Replication Health -->
+        {% if repl_status %}
+        <div class="panel">
+            <h2 class="panel-title">Replication Health</h2>
+            <p style="margin: 0 0 12px 0; font-size: 13px;"><strong>Set:</strong> {{ repl_status.set|default:"NA" }} &nbsp; <strong>My State:</strong> {{ repl_status.myState|default:"NA" }}</p>
+            <div class="data-table-container scrollable">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Member</th>
+                            <th>State</th>
+                            <th>Health</th>
+                            <th>Optime</th>
+                            <th>Sync Source</th>
+                            <th class="numeric-header">Lag (s)</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for m in repl_status.members %}
+                        <tr>
+                            <td>{{ m.name|default:"NA" }}</td>
+                            <td>{{ m.stateStr|default:"NA" }}</td>
+                            <td>{{ m.health|default:"NA" }}</td>
+                            <td>{{ m.optime|default:"NA" }}</td>
+                            <td>{{ m.syncSource|default:"NA" }}</td>
+                            <td class="numeric">{{ m.lag_seconds|floatformat:1|default_if_none:"NA" }}</td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="6" style="text-align:center; color: var(--muted);">No members.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- Index & Query Metrics / Query Executor -->
+        <div class="panel">
+            <h2 class="panel-title">Query Executor / Index Metrics</h2>
+            {% if query_executor_metrics %}
+            <div style="display: flex; flex-wrap: wrap; gap: 16px;">
+                <div class="diag-stat"><span class="k">Scanned (keys)</span><br><span class="v">{{ query_executor_metrics.scanned|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">Scanned (objects)</span><br><span class="v">{{ query_executor_metrics.scannedObjects|default_if_none:"—" }}</span></div>
+                {% if derived_kpis and derived_kpis.index_efficiency_pct is not None %}
+                <div class="diag-stat"><span class="k">Index efficiency %</span><br><span class="v">{{ derived_kpis.index_efficiency_pct }}%</span></div>
+                {% endif %}
+            </div>
+            {% else %}
+            <p style="color: var(--muted); margin: 0;">Unavailable (requires serverStatus metrics).</p>
+            {% endif %}
+        </div>
+
+        <!-- 14. Slow Query Metrics (derived note) -->
+        <div class="panel">
+            <h2 class="panel-title">Slow Query Metrics</h2>
+            <p style="color: var(--muted); margin: 0;">Per-operation timing and slow query rate require the profiler or application-level metrics. Opcounters above show total query count since startup.</p>
+        </div>
+
+        <!-- Long-running operations -->
+        <div class="panel">
+            <h2 class="panel-title">Long-Running Operations (≥1s)</h2>
+            <div class="data-table-container scrollable">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>OpId</th>
+                            <th>Namespace</th>
+                            <th>Op</th>
+                            <th class="numeric-header">Secs</th>
+                            <th>Command</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for op in long_running_ops %}
+                        <tr>
+                            <td>{{ op.opid|default:"NA" }}</td>
+                            <td>{{ op.ns|default:"NA" }}</td>
+                            <td>{{ op.op|default:"NA" }}</td>
+                            <td class="numeric">{{ op.secs_running }}</td>
+                            <td style="max-width: 240px; overflow: hidden; text-overflow: ellipsis;" title="{{ op.command }}">{{ op.command|truncatechars:60 }}</td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="5" style="text-align:center; padding: 16px; color: var(--muted);">No long-running operations.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Blocking / lock-wait operations -->
+        <div class="panel">
+            <h2 class="panel-title">Blocking / Lock-Wait Operations</h2>
+            <div class="data-table-container scrollable">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>OpId</th>
+                            <th>Namespace</th>
+                            <th>Op</th>
+                            <th class="numeric-header">Secs</th>
+                            <th>Command</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for op in blocking_ops %}
+                        <tr>
+                            <td>{{ op.opid|default:"NA" }}</td>
+                            <td>{{ op.ns|default:"NA" }}</td>
+                            <td>{{ op.op|default:"NA" }}</td>
+                            <td class="numeric">{{ op.secs_running|default_if_none:"—" }}</td>
+                            <td style="max-width: 240px; overflow: hidden; text-overflow: ellipsis;" title="{{ op.command }}">{{ op.command|truncatechars:60 }}</td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="5" style="text-align:center; padding: 16px; color: var(--muted);">No blocking operations.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- 10. WiredTiger Cache -->
+        <div class="panel">
+            <h2 class="panel-title">WiredTiger Cache (Cache &amp; Archival Pressure)</h2>
+            {% if wiredtiger_cache %}
+            <div style="display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 12px;">
+                <div class="diag-stat"><span class="k">Cache used</span><br><span class="v">{{ wiredtiger_cache.cache_mb }} MB</span></div>
+                <div class="diag-stat"><span class="k">Max configured</span><br><span class="v">{{ wiredtiger_cache.max_mb }} MB</span></div>
+                <div class="diag-stat"><span class="k">Cache used %</span><br><span class="v">{{ wiredtiger_cache.used_pct }}%</span></div>
+                <div class="diag-stat"><span class="k">Dirty bytes</span><br><span class="v">{{ wiredtiger_cache.dirty_bytes }}</span></div>
+                <div class="diag-stat"><span class="k">Dirty %</span><br><span class="v">{{ wiredtiger_cache.dirty_pct }}%</span></div>
+                <div class="diag-stat"><span class="k">Pages read into cache</span><br><span class="v">{{ wiredtiger_cache.pages_read }}</span></div>
+                <div class="diag-stat"><span class="k">Pages written from cache</span><br><span class="v">{{ wiredtiger_cache.pages_written }}</span></div>
+            </div>
+            <p style="font-size: 12px; color: var(--muted); margin: 0;">High eviction (pages written from cache) can indicate cache pressure / high archival generation.</p>
+            {% else %}
+            <p style="color: var(--muted); margin: 0;">Unavailable (WiredTiger storage engine required).</p>
+            {% endif %}
+        </div>
+
+        <!-- 11. Storage Engine I/O -->
+        {% if wiredtiger_transaction %}
+        <div class="panel">
+            <h2 class="panel-title">Storage Engine I/O (WiredTiger Transaction)</h2>
+            <div style="display: flex; flex-wrap: wrap; gap: 16px;">
+                <div class="diag-stat"><span class="k">transactions started</span><br><span class="v">{{ wiredtiger_transaction.transaction_started|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">checkpoints</span><br><span class="v">{{ wiredtiger_transaction.checkpoints|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">log syncs</span><br><span class="v">{{ wiredtiger_transaction.log_syncs|default_if_none:"—" }}</span></div>
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- 12. Opcounters -->
+        <div class="panel">
+            <h2 class="panel-title">Opcounters</h2>
+            {% if opcounters %}
+            <div style="display: flex; flex-wrap: wrap; gap: 16px;">
+                <div class="diag-stat"><span class="k">insert</span><br><span class="v">{{ opcounters.insert|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">query</span><br><span class="v">{{ opcounters.query|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">update</span><br><span class="v">{{ opcounters.update|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">delete</span><br><span class="v">{{ opcounters.delete|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">getmore</span><br><span class="v">{{ opcounters.getmore|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">command</span><br><span class="v">{{ opcounters.command|default_if_none:"—" }}</span></div>
+            </div>
+            {% else %}
+            <p style="color: var(--muted); margin: 0;">Unavailable (requires serverStatus).</p>
+            {% endif %}
+        </div>
+
+        <!-- 17. Database Size & Growth (dbStats) -->
+        {% if db_stats %}
+        <div class="panel">
+            <h2 class="panel-title">Database Size &amp; Growth</h2>
+            <div class="data-table-container scrollable">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Database</th>
+                            <th class="numeric-header">dataSize</th>
+                            <th class="numeric-header">storageSize</th>
+                            <th class="numeric-header">indexSize</th>
+                            <th class="numeric-header">collections</th>
+                            <th class="numeric-header">objects</th>
+                            <th class="numeric-header">avgObjSize</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for db in db_stats %}
+                        <tr>
+                            <td class="db-name"><span class="db-icon">🗄️</span>{{ db.name }}</td>
+                            <td class="numeric">{{ db.dataSize }}</td>
+                            <td class="numeric">{{ db.storageSize }}</td>
+                            <td class="numeric">{{ db.indexSize }}</td>
+                            <td class="numeric">{{ db.collections|default_if_none:"—" }}</td>
+                            <td class="numeric">{{ db.objects|default_if_none:"—" }}</td>
+                            <td class="numeric">{{ db.avgObjSize|default_if_none:"—" }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- 18. Collection Hotspots -->
+        {% if collection_hotspots %}
+        <div class="panel">
+            <h2 class="panel-title">Collection Hotspots</h2>
+            <div class="data-table-container scrollable">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Namespace</th>
+                            <th class="numeric-header">Active Ops</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for h in collection_hotspots %}
+                        <tr>
+                            <td>{{ h.namespace }}</td>
+                            <td class="numeric">{{ h.count }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- 19. Write Conflicts -->
+        {% if derived_kpis and derived_kpis.write_conflicts is not None %}
+        <div class="panel">
+            <h2 class="panel-title">Write Conflicts</h2>
+            <div class="diag-stat">
+                <span class="k">writeConflicts</span><br>
+                <span class="v">{{ derived_kpis.write_conflicts }}</span>
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- 20. Extra Server Metrics (documents inserted/updated/deleted) -->
+        {% if extra_metrics %}
+        <div class="panel">
+            <h2 class="panel-title">Extra Server Metrics</h2>
+            {% if extra_metrics.document %}
+            <div style="margin-bottom: 12px;">
+                <strong style="font-size: 12px; color: var(--muted);">Document</strong>
+                <div style="display: flex; flex-wrap: wrap; gap: 16px; margin-top: 6px;">
+                    {% for k, v in extra_metrics.document.items %}
+                    <div class="diag-stat"><span class="k">{{ k }}</span><br><span class="v">{{ v }}</span></div>
+                    {% endfor %}
+                </div>
+            </div>
+            {% endif %}
+            {% if extra_metrics.operation %}
+            <div style="margin-bottom: 12px;">
+                <strong style="font-size: 12px; color: var(--muted);">Operation</strong>
+                <div style="display: flex; flex-wrap: wrap; gap: 16px; margin-top: 6px;">
+                    {% for k, v in extra_metrics.operation.items %}
+                    <div class="diag-stat"><span class="k">{{ k }}</span><br><span class="v">{{ v }}</span></div>
+                    {% endfor %}
+                </div>
+            </div>
+            {% endif %}
+            {% if extra_metrics.cursor %}
+            <div>
+                <strong style="font-size: 12px; color: var(--muted);">Cursor (lifecycle)</strong>
+                <div style="display: flex; flex-wrap: wrap; gap: 16px; margin-top: 6px;">
+                    {% for k, v in extra_metrics.cursor.items %}
+                    <div class="diag-stat"><span class="k">{{ k }}</span><br><span class="v">{{ v }}</span></div>
+                    {% endfor %}
+                </div>
+            </div>
+            {% endif %}
+        </div>
+        {% endif %}
+
+        <!-- 21. Page Faults -->
+        {% if extra_info and extra_info.page_faults is not None %}
+        <div class="panel">
+            <h2 class="panel-title">Page Faults (OS)</h2>
+            <div class="diag-stat">
+                <span class="k">page_faults</span><br>
+                <span class="v">{{ extra_info.page_faults }}</span>
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- 23. Derived Performance KPIs -->
+        {% if derived_kpis %}
+        <div class="panel">
+            <h2 class="panel-title">Derived Performance KPIs</h2>
+            <div style="display: flex; flex-wrap: wrap; gap: 16px;">
+                <div class="diag-stat"><span class="k">Total ops (since startup)</span><br><span class="v">{{ derived_kpis.total_ops_since_startup|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">Total requests (since startup)</span><br><span class="v">{{ derived_kpis.total_requests_since_startup|default_if_none:"—" }}</span></div>
+                <div class="diag-stat"><span class="k">Connection saturation %</span><br><span class="v">{{ derived_kpis.connection_saturation_pct|default_if_none:"—" }}%</span></div>
+                <div class="diag-stat"><span class="k">Cache pressure %</span><br><span class="v">{{ derived_kpis.cache_pressure_pct|default_if_none:"—" }}%</span></div>
+                <div class="diag-stat"><span class="k">Index efficiency %</span><br><span class="v">{{ derived_kpis.index_efficiency_pct|default_if_none:"—" }}%</span></div>
+                <div class="diag-stat"><span class="k">Replication lag (s)</span><br><span class="v">{{ derived_kpis.replication_lag_seconds|floatformat:1|default_if_none:"—" }}</span></div>
+            </div>
+        </div>
+        {% endif %}
+
+        </div><!-- .metrics-grid -->
+
+        {% endif %}
+    </div>
+
+    <script>
+        (function() {
+            const chartData = {{ chart_data|safe }};
+            const brandMongo = '#47A248';
+            const brand2 = '#117e7d';
+            const brandPrimary = '#0e466f';
+            const brandMuted = '#5f7187';
+            const brandWarn = '#c98a09';
+            const brandBad = '#d93f36';
+            const colors = [brandMongo, brand2, brandPrimary, brandMuted, brandWarn, brandBad];
+
+            if (chartData.connection_pct != null) {
+                new Chart(document.getElementById('chartConnPct'), {
+                    type: 'doughnut',
+                    data: {
+                        labels: ['Used', 'Free'],
+                        datasets: [{ data: [chartData.connection_pct, 100 - chartData.connection_pct], backgroundColor: [brandMongo, 'rgba(217, 228, 240, 0.6)'], borderWidth: 0 }]
+                    },
+                    options: { responsive: true, maintainAspectRatio: true, cutout: '70%', plugins: { legend: { position: 'bottom' } } }
+                });
+            }
+            if (chartData.cache_pct != null) {
+                new Chart(document.getElementById('chartCachePct'), {
+                    type: 'doughnut',
+                    data: {
+                        labels: ['Used', 'Free'],
+                        datasets: [{ data: [chartData.cache_pct, 100 - chartData.cache_pct], backgroundColor: [brand2, 'rgba(217, 228, 240, 0.6)'], borderWidth: 0 }]
+                    },
+                    options: { responsive: true, maintainAspectRatio: true, cutout: '70%', plugins: { legend: { position: 'bottom' } } }
+                });
+            }
+            if (chartData.opcounters && chartData.opcounters.labels && chartData.opcounters.values && chartData.opcounters.values.some(function(v){ return v > 0; })) {
+                new Chart(document.getElementById('chartOpcounters'), {
+                    type: 'bar',
+                    data: {
+                        labels: chartData.opcounters.labels,
+                        datasets: [{ label: 'Count', data: chartData.opcounters.values, backgroundColor: colors }]
+                    },
+                    options: { indexAxis: 'y', responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true } } }
+                });
+            }
+            if (chartData.memory && chartData.memory.values && chartData.memory.values.some(function(v){ return v > 0; })) {
+                new Chart(document.getElementById('chartMemory'), {
+                    type: 'doughnut',
+                    data: {
+                        labels: chartData.memory.labels,
+                        datasets: [{ data: chartData.memory.values, backgroundColor: colors, borderWidth: 0 }]
+                    },
+                    options: { responsive: true, maintainAspectRatio: true, cutout: '55%', plugins: { legend: { position: 'bottom' } } }
+                });
+            }
+            if (chartData.network && chartData.network.values && chartData.network.values.some(function(v){ return v > 0; })) {
+                new Chart(document.getElementById('chartNetwork'), {
+                    type: 'bar',
+                    data: {
+                        labels: chartData.network.labels,
+                        datasets: [{ label: 'Bytes', data: chartData.network.values, backgroundColor: [brandMongo, brand2] }]
+                    },
+                    options: { responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } }
+                });
+            }
+            if (chartData.wiredtiger && (chartData.wiredtiger.used_pct != null || chartData.wiredtiger.pages_read > 0 || chartData.wiredtiger.pages_written > 0)) {
+                var wtValues = [chartData.wiredtiger.used_pct != null ? chartData.wiredtiger.used_pct : 0, chartData.wiredtiger.pages_read || 0, chartData.wiredtiger.pages_written || 0];
+                var wtLabels = ['Cache used %', 'Pages read', 'Pages written'];
+                if (chartData.wiredtiger.used_pct == null && (chartData.wiredtiger.pages_read || chartData.wiredtiger.pages_written)) wtLabels = ['Pages read', 'Pages written'], wtValues = [chartData.wiredtiger.pages_read || 0, chartData.wiredtiger.pages_written || 0];
+                new Chart(document.getElementById('chartWiredTiger'), {
+                    type: 'bar',
+                    data: { labels: wtLabels, datasets: [{ label: 'Value', data: wtValues, backgroundColor: colors }] },
+                    options: { indexAxis: 'y', responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true } } }
+                });
+            }
+            if (chartData.db_sizes && chartData.db_sizes.length > 0) {
+                new Chart(document.getElementById('chartDbSizes'), {
+                    type: 'bar',
+                    data: {
+                        labels: chartData.db_sizes.map(function(d){ return d.name; }),
+                        datasets: [{ label: 'Size (MB)', data: chartData.db_sizes.map(function(d){ return d.size_mb; }), backgroundColor: brandMongo }]
+                    },
+                    options: { indexAxis: 'y', responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true } } }
+                });
+            }
+            if (chartData.hotspots && chartData.hotspots.length > 0) {
+                new Chart(document.getElementById('chartHotspots'), {
+                    type: 'bar',
+                    data: {
+                        labels: chartData.hotspots.map(function(d){ return d.namespace; }),
+                        datasets: [{ label: 'Active ops', data: chartData.hotspots.map(function(d){ return d.count; }), backgroundColor: brand2 }]
+                    },
+                    options: { indexAxis: 'y', responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true } } }
+                });
+            }
+        })();
+        function applyTheme() {
+            const mode = localStorage.getItem('theme_mode') || 'light';
+            document.body.classList.toggle('dark', mode === 'dark');
+        }
+        function toggleTheme() {
+            const mode = localStorage.getItem('theme_mode') || 'light';
+            localStorage.setItem('theme_mode', mode === 'dark' ? 'light' : 'dark');
+            applyTheme();
+        }
+        applyTheme();
+    </script>
+</body>
+
+</html>

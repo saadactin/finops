@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - ClickHouse Connect</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@500&display=swap');
+
+        :root {
+            --bg: #f0f5fb;
+            --bg-soft: #f7fafd;
+            --card: #ffffff;
+            --text: #122033;
+            --muted: #5f7187;
+            --line: #d9e4f0;
+            --brand: #0e466f;
+            --brand-2: #117e7d;
+            --brand-ch: #ff6600;
+            --ok: #0f9f5a;
+            --bad: #d93f36;
+            --warn: #c98a09;
+            --shadow: 0 8px 20px rgba(16, 41, 69, 0.08);
+        }
+
+        body {
+            margin: 0;
+            font-family: 'Space Grotesk', sans-serif;
+            background:
+                radial-gradient(circle at 8% 8%, #d9eaf9 0, transparent 35%),
+                radial-gradient(circle at 88% 20%, #d4e4f2 0, transparent 32%),
+                var(--bg);
+            color: var(--text);
+            min-height: 100vh;
+        }
+
+        body.dark {
+            --bg: #0b1220;
+            --bg-soft: #0f1a2b;
+            --card: #121d33;
+            --text: #dce8fb;
+            --muted: #98abc7;
+            --line: #243754;
+            --brand: #2a7baa;
+            --brand-2: #23b3a4;
+            --shadow: 0 12px 26px rgba(0, 0, 0, 0.35);
+        }
+
+        .header {
+            background: linear-gradient(120deg, var(--brand-ch), var(--brand-2));
+            color: #fff;
+            padding: 12px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+            box-shadow: var(--shadow);
+        }
+
+        .header-links {
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+            justify-content: flex-end;
+        }
+
+        .header h1 { margin: 0; font-size: 20px; letter-spacing: 0.15px; }
+        .header .meta { font-size: 11px; color: rgba(238, 250, 255, 0.9); }
+        .header a {
+            color: #fff;
+            text-decoration: none;
+            font-weight: 700;
+            border: 1px solid rgba(255, 255, 255, .45);
+            padding: 5px 8px;
+            border-radius: 7px;
+            font-size: 11px;
+        }
+        .header a:hover { background: rgba(255, 255, 255, .16); transform: translateY(-1px); }
+
+        .container { max-width: 1200px; margin: 24px auto; padding: 0 16px 24px; }
+        .panel {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            box-shadow: var(--shadow);
+            padding: 20px;
+            margin-bottom: 20px;
+        }
+        .panel-title { margin: 0 0 16px 0; color: var(--brand); font-size: 18px; }
+        .error-message {
+            background-color: #fee2e2;
+            color: #991b1b;
+            border-left: 4px solid var(--bad);
+            padding: 12px 16px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            font-size: 14px;
+            font-weight: 700;
+        }
+        .connection-form { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+        .input-group { flex-grow: 1; min-width: 280px; display: flex; flex-direction: column; gap: 6px; }
+        .input-group label { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+        .input-group input, .input-group select {
+            padding: 10px 14px;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            background: var(--bg-soft);
+            color: var(--text);
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 14px;
+        }
+        .input-group input:focus, .input-group select:focus {
+            outline: none;
+            border-color: var(--brand-ch);
+            box-shadow: 0 0 0 3px rgba(255, 102, 0, 0.15);
+        }
+        button.btn-connect {
+            padding: 10px 20px;
+            height: 41px;
+            border: none;
+            border-radius: 8px;
+            background: linear-gradient(120deg, var(--brand-ch), var(--brand-2));
+            color: #fff;
+            font-weight: 700;
+            font-family: 'Space Grotesk', sans-serif;
+            font-size: 14px;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+        button.btn-connect:hover { transform: translateY(-2px); box-shadow: 0 8px 16px rgba(255, 102, 0, 0.2); }
+        .data-table-container { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 24px; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 13px; text-align: left; }
+        th {
+            background: color-mix(in srgb, var(--card) 60%, rgba(255, 102, 0, 0.1));
+            color: var(--muted);
+            position: sticky;
+            top: 0;
+            text-transform: uppercase;
+            letter-spacing: .45px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+        tr:hover { background: color-mix(in srgb, var(--bg-soft) 80%, #ffffff); }
+        .db-name { font-weight: 700; color: var(--brand-ch); display: flex; align-items: center; gap: 8px; }
+        .db-icon {
+            display: inline-flex;
+            width: 24px;
+            height: 24px;
+            align-items: center;
+            justify-content: center;
+            background: color-mix(in srgb, var(--brand-ch) 15%, transparent);
+            border-radius: 6px;
+        }
+        .numeric { text-align: right; font-family: 'JetBrains Mono', monospace; }
+        th.numeric-header { text-align: right; }
+    </style>
+</head>
+
+<body>
+    <div class="header">
+        <div>
+            <h1>ActMon - ClickHouse Connect</h1>
+            <div class="meta">Monitoring platform extensions</div>
+        </div>
+        <div class="header-links">
+            <a href="{% url 'dashboard' %}" style="margin-right:8px;">Dashboard</a>
+            <a href="#" style="margin-right:8px;" onclick="toggleTheme();return false;">Theme</a>
+        </div>
+    </div>
+
+    <div class="container">
+        {% if error %}
+        <div class="error-message">{{ error }}</div>
+        {% endif %}
+
+        {% if success_msg %}
+        <div class="error-message" style="background-color: #d1fae5; color: #065f46; border-left-color: var(--brand-ch);">
+            {{ success_msg }}
+        </div>
+        {% endif %}
+
+        <div class="panel">
+            <h2 class="panel-title">Add new ClickHouse connection</h2>
+            <form method="POST" class="connection-form">
+                {% csrf_token %}
+                <div class="input-group">
+                    <label for="name">Connection Name</label>
+                    <input type="text" id="name" name="name" placeholder="E.g., Production ClickHouse" required>
+                </div>
+                <div class="input-group">
+                    <label for="host">Host</label>
+                    <input type="text" id="host" name="host" placeholder="127.0.0.1" required>
+                </div>
+                <div class="input-group">
+                    <label for="port">Port</label>
+                    <input type="number" id="port" name="port" value="9000" placeholder="9000 (native) / 8123 (HTTP)">
+                </div>
+                <div class="input-group">
+                    <label for="protocol">Protocol</label>
+                    <select id="protocol" name="protocol" style="padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-soft); color: var(--text); font-size: 14px;">
+                        <option value="native">Native (9000)</option>
+                        <option value="http">HTTP (8123)</option>
+                    </select>
+                </div>
+                <div class="input-group">
+                    <label for="database">Database</label>
+                    <input type="text" id="database" name="database" value="default" placeholder="default">
+                </div>
+                <div class="input-group">
+                    <label for="username">Username</label>
+                    <input type="text" id="username" name="username" placeholder="default" autocomplete="off">
+                </div>
+                <div class="input-group">
+                    <label for="password">Password</label>
+                    <input type="password" id="password" name="password" placeholder="Optional" autocomplete="new-password">
+                </div>
+
+                <div style="flex-basis: 100%; margin-top: 10px;">
+                    <button type="submit" class="btn-connect">Save ClickHouse Connection</button>
+                </div>
+            </form>
+        </div>
+
+        <div class="panel">
+            <h2 class="panel-title">Saved Connections</h2>
+            <div class="data-table-container">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Connection Name</th>
+                            <th>Host</th>
+                            <th>Port</th>
+                            <th>Database</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for conn in connections %}
+                        <tr>
+                            <td>
+                                <div class="db-name">
+                                    <span class="db-icon">&#x1F4C4;</span>
+                                    {{ conn.name }}
+                                </div>
+                            </td>
+                            <td>{{ conn.host }}</td>
+                            <td class="numeric">{{ conn.port|default:"-" }}</td>
+                            <td>{{ conn.database|default:"default" }}</td>
+                            <td>
+                                <a href="{% url 'clickhouse_dashboard_detail' conn.id %}" class="btn-connect"
+                                    style="padding: 4px 12px; font-size: 12px; text-decoration: none;">Connect</a>
+                                <form method="post" action="{% url 'clickhouse_connection_delete' conn.id %}" style="display: inline; margin-left: 8px;">
+                                    {% csrf_token %}
+                                    <button type="submit" onclick="return confirm('Do you really want to delete this connection?');"
+                                        style="padding: 4px 12px; font-size: 12px; background: transparent; border: 1px solid var(--bad); color: var(--bad); border-radius: 6px; cursor: pointer;">Delete</button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="5" style="text-align:center; padding: 24px; color: var(--muted);">
+                                No connections saved yet.
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        function applyTheme() {
+            const mode = localStorage.getItem('theme_mode') || 'light';
+            document.body.classList.toggle('dark', mode === 'dark');
+        }
+        function toggleTheme() {
+            const mode = localStorage.getItem('theme_mode') || 'light';
+            localStorage.setItem('theme_mode', mode === 'dark' ? 'light' : 'dark');
+            applyTheme();
+        }
+        applyTheme();
+    </script>
+</body>
+
+</html>

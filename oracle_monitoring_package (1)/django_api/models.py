@@ -684,3 +684,54 @@ class AzureResource(models.Model):
             models.Index(fields=["resource_name"]),
         ]
         ordering = ["region", "resource_group", "resource_type", "resource_name"]
+
+
+class MongoConnection(models.Model):
+    name = models.CharField(max_length=100, unique=True)
+    protocol = models.CharField(max_length=20, default='mongodb://')
+    host = models.CharField(max_length=255)
+    port = models.IntegerField(null=True, blank=True)
+    database = models.CharField(max_length=100, blank=True, default='')
+    username = models.CharField(max_length=100, blank=True, default='')
+    password = models.CharField(max_length=255, blank=True, default='')
+    auth_source = models.CharField(max_length=100, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.name
+
+
+class PostgresConnection(models.Model):
+    name = models.CharField(max_length=100, unique=True)
+    host = models.CharField(max_length=255)
+    port = models.IntegerField(null=True, blank=True, default=5432)
+    database = models.CharField(max_length=100, default='postgres', blank=True)
+    username = models.CharField(max_length=100, blank=True, default='')
+    password = models.CharField(max_length=255, blank=True, default='')
+    sslmode = models.CharField(max_length=32, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.name
+
+
+class ClickhouseConnection(models.Model):
+    PROTOCOL_CHOICES = [
+        ('native', 'Native'),
+        ('http', 'HTTP'),
+    ]
+
+    name = models.CharField(max_length=100, unique=True)
+    host = models.CharField(max_length=255)
+    port = models.IntegerField(null=True, blank=True, default=9000)
+    database = models.CharField(max_length=100, default='default', blank=True)
+    username = models.CharField(max_length=100, blank=True, default='')
+    password = models.CharField(max_length=255, blank=True, default='')
+    protocol = models.CharField(max_length=16, choices=PROTOCOL_CHOICES, default='native')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.name

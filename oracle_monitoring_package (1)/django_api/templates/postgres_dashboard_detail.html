@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Postgres Connect</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@500&display=swap');
+        :root {
+            --bg: #f0f5fb;
+            --bg-soft: #f7fafd;
+            --card: #ffffff;
+            --text: #122033;
+            --muted: #5f7187;
+            --line: #d9e4f0;
+            --brand: #0e466f;
+            --brand-2: #117e7d;
+            --brand-postgres: #336791;
+            --bad: #d93f36;
+            --shadow: 0 8px 20px rgba(16, 41, 69, 0.08);
+        }
+        body { margin: 0; font-family: 'Space Grotesk', sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+        body.dark { --bg: #0b1220; --bg-soft: #0f1a2b; --card: #121d33; --text: #dce8fb; --muted: #98abc7; --line: #243754; --brand: #2a7baa; --brand-2: #23b3a4; --shadow: 0 12px 26px rgba(0,0,0,0.35); }
+        .header {
+            background: linear-gradient(120deg, var(--brand-postgres), var(--brand-2));
+            color: #fff;
+            padding: 12px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            box-shadow: var(--shadow);
+        }
+        .header a { color: #fff; text-decoration: none; font-weight: 700; border: 1px solid rgba(255,255,255,.45); padding: 5px 8px; border-radius: 7px; font-size: 11px; }
+        .header a:hover { background: rgba(255,255,255,.16); }
+        .container { max-width: 1200px; margin: 24px auto; padding: 0 16px 24px; }
+        .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 20px; margin-bottom: 20px; }
+        .panel-title { margin: 0 0 16px 0; color: var(--brand); font-size: 18px; }
+        .error-message { background: #fee2e2; color: #991b1b; border-left: 4px solid var(--bad); padding: 12px 16px; border-radius: 8px; margin-bottom: 20px; font-weight: 700; }
+        .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-bottom: 16px; }
+        .stat { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; border-left: 4px solid var(--brand-postgres); }
+        .stat .k { font-size: 11px; color: var(--muted); text-transform: uppercase; font-weight: 700; }
+        .stat .v { margin-top: 6px; font-size: 18px; font-weight: 700; }
+        .data-table-container { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 16px; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 10px 14px; border-bottom: 1px solid var(--line); font-size: 13px; text-align: left; }
+        th { background: color-mix(in srgb, var(--card) 60%, rgba(51,103,145,0.1)); color: var(--muted); text-transform: uppercase; font-size: 11px; font-weight: 700; }
+        tr:hover { background: color-mix(in srgb, var(--bg-soft) 80%, #fff); }
+        .db-name { font-weight: 700; color: var(--brand-postgres); }
+        .numeric { text-align: right; font-family: 'JetBrains Mono', monospace; }
+        .btn-connect { display: inline-block; padding: 6px 14px; border-radius: 8px; background: linear-gradient(120deg, var(--brand-postgres), var(--brand-2)); color: #fff; font-weight: 700; font-size: 12px; text-decoration: none; border: none; cursor: pointer; }
+        .btn-connect:hover { opacity: 0.9; }
+        .chart-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
+        @media (max-width: 900px) { .chart-grid { grid-template-columns: 1fr; } }
+        .chart-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+        .chart-card .chart-title { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 10px; text-transform: uppercase; }
+        .chart-card canvas { max-height: 200px; width: 100% !important; }
+        .metrics-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+        @media (max-width: 900px) { .metrics-grid { grid-template-columns: 1fr; } }
+        .diag-stat { display: inline-block; margin-right: 16px; margin-bottom: 8px; }
+        .diag-stat .k { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+        .diag-stat .v { font-size: 15px; font-weight: 700; font-family: 'JetBrains Mono', monospace; }
+        .data-table-container.scrollable { max-height: 280px; overflow-y: auto; }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+
+<body>
+    <div class="header">
+        <div>
+            <h1 style="margin:0; font-size:20px;">ActMon - Postgres Connect</h1>
+            <div class="meta" style="font-size:11px; color: rgba(255,255,255,0.9);">Connection: {{ connection.name }} ({{ connection.host }})</div>
+        </div>
+        <div style="display:flex; gap:8px;">
+            <a href="{% url 'dashboard' %}">Dashboard</a>
+            <a href="#" onclick="toggleTheme();return false;">Theme</a>
+        </div>
+    </div>
+
+    <div class="container">
+        {% if error %}
+        <div class="error-message">{{ error }}</div>
+        {% endif %}
+        {% if success_msg %}
+        <div class="error-message" style="background:#d1fae5; color:#065f46; border-left-color: var(--brand-postgres);">{{ success_msg }}</div>
+        {% endif %}
+
+        <div style="margin-bottom:20px;">
+            <a href="{% url 'postgres_dashboard' %}" class="btn-connect">&larr; Back to Connections</a>
+        </div>
+
+        {% if not error and health_summary %}
+        <!-- 1. Health Summary -->
+        <div class="panel">
+            <h2 class="panel-title">Health Summary</h2>
+            <div class="stats">
+                {% if health_summary.uptime %}
+                <div class="stat"><div class="k">Uptime</div><div class="v">{{ health_summary.uptime }}</div></div>
+                {% endif %}
+                {% if health_summary.last_restart %}
+                <div class="stat"><div class="k">Last Restart</div><div class="v" style="font-size:14px;">{{ health_summary.last_restart }}</div></div>
+                {% endif %}
+                <div class="stat"><div class="k">Host</div><div class="v" style="font-size:14px;">{{ health_summary.host_name|default:"NA" }}</div></div>
+                <div class="stat"><div class="k">PostgreSQL</div><div class="v" style="font-size:14px;">{{ health_summary.version|default:"NA" }}</div></div>
+                {% if health_summary.connection_usage_pct is not None %}
+                <div class="stat"><div class="k">Connections usage %</div><div class="v">{{ health_summary.connection_usage_pct }}%</div></div>
+                {% endif %}
+                {% if health_summary.cache_usage_pct is not None %}
+                <div class="stat"><div class="k">Cache hit %</div><div class="v">{{ health_summary.cache_usage_pct }}%</div></div>
+                {% endif %}
+                <div class="stat"><div class="k">Total Databases</div><div class="v">{{ health_summary.total_databases|default:0 }}</div></div>
+                <div class="stat"><div class="k">Total Size</div><div class="v">{% if health_summary.total_size_gb and health_summary.total_size_gb >= 1 %}{{ health_summary.total_size_gb }} GB{% else %}{{ health_summary.total_size_mb|default:0 }} MB{% endif %}</div></div>
+                {% if health_summary.current_connections is not None %}
+                <div class="stat"><div class="k">Connections</div><div class="v">{{ health_summary.current_connections }} / {{ health_summary.max_connections|default:"NA" }} max</div></div>
+                {% endif %}
+            </div>
+        </div>
+
+        <!-- 2. Databases Overview -->
+        <div class="panel">
+            <h2 class="panel-title">Databases Overview</h2>
+            <div class="data-table-container">
+                <table>
+                    <thead>
+                        <tr><th>Database Name</th><th class="numeric">Size (MB)</th><th>Actions</th></tr>
+                    </thead>
+                    <tbody>
+                        {% for db in databases %}
+                        <tr>
+                            <td class="db-name">{{ db.name }}</td>
+                            <td class="numeric">{{ db.size_mb }}</td>
+                            <td>
+                                <a href="{% url 'postgres_database_tables' connection.id db.name %}" class="btn-connect">View tables</a>
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="3" style="text-align:center; padding:20px; color: var(--muted);">No databases or insufficient permissions.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- 3. Charts -->
+        <div class="panel">
+            <h2 class="panel-title">Charts &amp; Metrics</h2>
+            <div class="chart-grid">
+                <div class="chart-card"><div class="chart-title">Connections usage %</div><canvas id="chartConnPct"></canvas></div>
+                <div class="chart-card"><div class="chart-title">Cache hit %</div><canvas id="chartCachePct"></canvas></div>
+                <div class="chart-card"><div class="chart-title">Transactions</div><canvas id="chartTx"></canvas></div>
+                <div class="chart-card"><div class="chart-title">Tuples</div><canvas id="chartTuples"></canvas></div>
+                <div class="chart-card"><div class="chart-title">Database size (MB)</div><canvas id="chartDbSizes"></canvas></div>
+            </div>
+        </div>
+
+        <!-- 4. Metric panels -->
+        <div class="metrics-grid">
+        {% if connections_detail %}
+        <div class="panel">
+            <h2 class="panel-title">Connections</h2>
+            <div class="diag-stat"><span class="k">current</span><br><span class="v">{{ connections_detail.current|default_if_none:"NA" }}</span></div>
+            <div class="diag-stat"><span class="k">max</span><br><span class="v">{{ connections_detail.max|default_if_none:"NA" }}</span></div>
+            <div class="diag-stat"><span class="k">usage %</span><br><span class="v">{{ connections_detail.connection_usage_pct|default_if_none:"NA" }}%</span></div>
+        </div>
+        {% endif %}
+
+        {% if activity_counts %}
+        <div class="panel">
+            <h2 class="panel-title">Activity by state</h2>
+            {% for state, count in activity_counts.items %}
+            <div class="diag-stat"><span class="k">{{ state|default:"null" }}</span><br><span class="v">{{ count }}</span></div>
+            {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if transaction_stats %}
+        <div class="panel">
+            <h2 class="panel-title">Transaction stats</h2>
+            <div class="diag-stat"><span class="k">xact_commit</span><br><span class="v">{{ transaction_stats.xact_commit|default_if_none:"NA" }}</span></div>
+            <div class="diag-stat"><span class="k">xact_rollback</span><br><span class="v">{{ transaction_stats.xact_rollback|default_if_none:"NA" }}</span></div>
+        </div>
+        {% endif %}
+
+        {% if tuple_stats %}
+        <div class="panel">
+            <h2 class="panel-title">Tuple stats</h2>
+            <div class="diag-stat"><span class="k">tup_returned</span><br><span class="v">{{ tuple_stats.tup_returned|default_if_none:"NA" }}</span></div>
+            <div class="diag-stat"><span class="k">tup_fetched</span><br><span class="v">{{ tuple_stats.tup_fetched|default_if_none:"NA" }}</span></div>
+            <div class="diag-stat"><span class="k">tup_inserted</span><br><span class="v">{{ tuple_stats.tup_inserted|default_if_none:"NA" }}</span></div>
+            <div class="diag-stat"><span class="k">tup_updated</span><br><span class="v">{{ tuple_stats.tup_updated|default_if_none:"NA" }}</span></div>
+            <div class="diag-stat"><span class="k">tup_deleted</span><br><span class="v">{{ tuple_stats.tup_deleted|default_if_none:"NA" }}</span></div>
+        </div>
+        {% endif %}
+
+        {% if settings %}
+        <div class="panel">
+            <h2 class="panel-title">Settings</h2>
+            {% for name, val in settings.items %}
+            <div class="diag-stat"><span class="k">{{ name }}</span><br><span class="v">{{ val.0 }}{% if val.1 %} {{ val.1 }}{% endif %}</span></div>
+            {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if activity %}
+        <div class="panel" style="grid-column: 1 / -1;">
+            <h2 class="panel-title">Current activity</h2>
+            <div class="data-table-container scrollable">
+                <table>
+                    <thead>
+                        <tr><th>pid</th><th>usename</th><th>datname</th><th>state</th><th>query</th></tr>
+                    </thead>
+                    <tbody>
+                        {% for row in activity %}
+                        <tr>
+                            <td>{{ row.pid|default:"NA" }}</td>
+                            <td>{{ row.usename|default:"NA" }}</td>
+                            <td>{{ row.datname|default:"NA" }}</td>
+                            <td>{{ row.state|default:"NA" }}</td>
+                            <td style="max-width:300px; overflow:hidden; text-overflow:ellipsis;" title="{{ row.query }}">{{ row.query|default:""|truncatechars:80 }}</td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="5" style="text-align:center; color: var(--muted);">No rows.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endif %}
+
+        {% if locks %}
+        <div class="panel" style="grid-column: 1 / -1;">
+            <h2 class="panel-title">Lock-wait (not granted)</h2>
+            <div class="data-table-container scrollable">
+                <table>
+                    <thead>
+                        <tr><th>pid</th><th>relation</th><th>mode</th><th>granted</th><th>query</th></tr>
+                    </thead>
+                    <tbody>
+                        {% for row in locks %}
+                        <tr>
+                            <td>{{ row.pid|default:"NA" }}</td>
+                            <td>{{ row.relation|default:"NA" }}</td>
+                            <td>{{ row.mode|default:"NA" }}</td>
+                            <td>{{ row.granted|default:"NA" }}</td>
+                            <td style="max-width:240px; overflow:hidden; text-overflow:ellipsis;">{{ row.query|default:""|truncatechars:60 }}</td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="5" style="text-align:center; color: var(--muted);">No lock-waits.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endif %}
+
+        {% if replication %}
+        <div class="panel" style="grid-column: 1 / -1;">
+            <h2 class="panel-title">Replication</h2>
+            <div class="data-table-container scrollable">
+                <table>
+                    <thead>
+                        <tr><th>pid</th><th>application_name</th><th>client_addr</th><th>state</th><th>sent_lsn</th><th>write_lsn</th></tr>
+                    </thead>
+                    <tbody>
+                        {% for row in replication %}
+                        <tr>
+                            <td>{{ row.pid|default:"NA" }}</td>
+                            <td>{{ row.application_name|default:"NA" }}</td>
+                            <td>{{ row.client_addr|default:"NA" }}</td>
+                            <td>{{ row.state|default:"NA" }}</td>
+                            <td>{{ row.sent_lsn|default:"NA" }}</td>
+                            <td>{{ row.write_lsn|default:"NA" }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endif %}
+
+        </div><!-- .metrics-grid -->
+        {% endif %}
+    </div>
+
+    <script>
+        (function(){
+            var chartData = {{ chart_data|safe }};
+            var brand = '#336791';
+            var brand2 = '#117e7d';
+            if (chartData.connection_pct != null) {
+                new Chart(document.getElementById('chartConnPct'), {
+                    type: 'doughnut',
+                    data: { labels: ['Used','Free'], datasets: [{ data: [chartData.connection_pct, 100 - chartData.connection_pct], backgroundColor: [brand, 'rgba(0,0,0,0.06)'], borderWidth: 0 }] },
+                    options: { responsive: true, maintainAspectRatio: true, cutout: '70%', plugins: { legend: { position: 'bottom' } } }
+                });
+            }
+            if (chartData.cache_pct != null) {
+                new Chart(document.getElementById('chartCachePct'), {
+                    type: 'doughnut',
+                    data: { labels: ['Hit','Miss'], datasets: [{ data: [chartData.cache_pct, 100 - chartData.cache_pct], backgroundColor: [brand2, 'rgba(0,0,0,0.06)'], borderWidth: 0 }] },
+                    options: { responsive: true, maintainAspectRatio: true, cutout: '70%', plugins: { legend: { position: 'bottom' } } }
+                });
+            }
+            if (chartData.transactions && chartData.transactions.values && chartData.transactions.values.some(function(v){ return v > 0; })) {
+                new Chart(document.getElementById('chartTx'), {
+                    type: 'bar',
+                    data: { labels: chartData.transactions.labels, datasets: [{ label: 'Count', data: chartData.transactions.values, backgroundColor: [brand, brand2] }] },
+                    options: { responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } }
+                });
+            }
+            if (chartData.tuples && chartData.tuples.values && chartData.tuples.values.some(function(v){ return v > 0; })) {
+                new Chart(document.getElementById('chartTuples'), {
+                    type: 'bar',
+                    data: { labels: chartData.tuples.labels, datasets: [{ label: 'Count', data: chartData.tuples.values, backgroundColor: [brand, brand2, '#0e466f', '#5f7187', '#c98a09'] }] },
+                    options: { indexAxis: 'y', responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true } } }
+                });
+            }
+            if (chartData.db_sizes && chartData.db_sizes.length > 0) {
+                new Chart(document.getElementById('chartDbSizes'), {
+                    type: 'bar',
+                    data: {
+                        labels: chartData.db_sizes.map(function(d){ return d.name; }),
+                        datasets: [{ label: 'Size (MB)', data: chartData.db_sizes.map(function(d){ return d.size_mb; }), backgroundColor: brand }]
+                    },
+                    options: { indexAxis: 'y', responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true } } }
+                });
+            }
+        })();
+        function applyTheme(){ document.body.classList.toggle('dark', localStorage.getItem('theme_mode') === 'dark'); }
+        function toggleTheme(){ localStorage.setItem('theme_mode', localStorage.getItem('theme_mode') === 'dark' ? 'light' : 'dark'); applyTheme(); }
+        applyTheme();
+    </script>
+</body>
+
+</html>

@@ -13,7 +13,12 @@ import requests
 # -------------------
 # CONFIGURATION
 # -------------------
-API_URL = os.getenv("ACTMON_API_URL", "http://192.168.5.116:8000/monitor/agent-data/")
+API_BASE_URL = os.getenv("ACTMON_API_BASE_URL", "https://assetapi.actinsights.in:8443")
+API_URL = os.getenv("ACTMON_API_URL", f"{API_BASE_URL}/agent-data")
+LOGIN_URL = os.getenv("ACTMON_LOGIN_URL", f"{API_BASE_URL}/api/auth/login")
+USERNAME = os.getenv("ACTMON_USERNAME", "actinsub@actin.co.in")
+PASSWORD = os.getenv("ACTMON_PASSWORD", "Bx6!h6Sxd")
+
 AGENT_NAME = os.getenv("ACTMON_AGENT_NAME", f"{socket.gethostname()}_infra")
 AGENT_VERSION = os.getenv("ACTMON_AGENT_VERSION", "1.0.0")
 AGENT_ENVIRONMENT = os.getenv("AGENT_ENVIRONMENT", "Development")
@@ -240,11 +245,44 @@ def build_payload():
     return payload
 
 
+def authenticate():
+    global AGENT_TOKEN
+    try:
+        data = {
+            "username": USERNAME,
+            "password": PASSWORD
+        }
+        response = requests.post(LOGIN_URL, data=data, timeout=10)
+        if response.status_code == 200:
+            token_data = response.json()
+            AGENT_TOKEN = token_data.get("access_token", "")
+            print("Successfully authenticated and obtained token.")
+            return True
+        else:
+            print(f"Authentication failed: {response.status_code} - {response.text}")
+            return False
+    except Exception as e:
+        print(f"Authentication error: {e}")
+        return False
+
+
 def send_payload(payload):
+    global AGENT_TOKEN
     headers = {"Content-Type": "application/json"}
     if AGENT_TOKEN:
         headers["X-Agent-Token"] = AGENT_TOKEN
+        headers["Authorization"] = f"Bearer {AGENT_TOKEN}"
+        
     response = requests.post(API_URL, data=json.dumps(payload), headers=headers, timeout=20)
+    
+    if response.status_code == 401:
+        print("Received 401 Unauthorized, attempting to re-authenticate...")
+        if authenticate():
+            if AGENT_TOKEN:
+                headers["X-Agent-Token"] = AGENT_TOKEN
+                headers["Authorization"] = f"Bearer {AGENT_TOKEN}"
+            response = requests.post(API_URL, data=json.dumps(payload), headers=headers, timeout=20)
+
     if response.status_code >= 400:
         raise RuntimeError(f"API {response.status_code}: {response.text[:500]}")
     return response
@@ -253,6 +291,11 @@ def send_payload(payload):
 def main():
     print(f"ACTMON INFRA AGENT started: {AGENT_NAME}")
     print(f"POST -> {API_URL}")
+    
+    if USERNAME and PASSWORD:
+        print(f"Authenticating as {USERNAME}...")
+        authenticate()
+
     while True:
         try:
             payload = build_payload()

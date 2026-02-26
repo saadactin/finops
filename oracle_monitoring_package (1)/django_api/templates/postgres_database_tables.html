@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Postgres: {{ database_name }}</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@500&display=swap');
+        :root {
+            --bg: #f0f5fb;
+            --card: #ffffff;
+            --text: #122033;
+            --muted: #5f7187;
+            --line: #d9e4f0;
+            --brand: #0e466f;
+            --brand-2: #117e7d;
+            --brand-postgres: #336791;
+            --shadow: 0 8px 20px rgba(16, 41, 69, 0.08);
+        }
+        body { margin: 0; font-family: 'Space Grotesk', sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+        .header {
+            background: linear-gradient(120deg, var(--brand-postgres), var(--brand-2));
+            color: #fff;
+            padding: 12px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            box-shadow: var(--shadow);
+        }
+        .header h1 { margin: 0; font-size: 20px; }
+        .header .meta { font-size: 11px; color: rgba(255,255,255,0.9); }
+        .header a { color: #fff; text-decoration: none; font-weight: 700; border: 1px solid rgba(255,255,255,.45); padding: 5px 8px; border-radius: 7px; font-size: 11px; }
+        .header a:hover { background: rgba(255,255,255,.16); }
+        .container { max-width: 1200px; margin: 24px auto; padding: 0 16px 24px; }
+        .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 20px; margin-bottom: 20px; }
+        .panel-title { margin: 0 0 16px 0; color: var(--brand); font-size: 18px; }
+        .error-message { background: #fee2e2; color: #991b1b; border-left: 4px solid #d93f36; padding: 12px 16px; border-radius: 8px; margin-bottom: 20px; }
+        a.btn-connect { padding: 8px 16px; font-size: 14px; text-decoration: none; display: inline-block; border-radius: 8px; background: linear-gradient(120deg, var(--brand-postgres), var(--brand-2)); color: #fff; font-weight: 700; }
+        a.btn-connect:hover { opacity: 0.95; }
+        .data-table-container { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 13px; text-align: left; }
+        th { background: color-mix(in srgb, var(--card) 60%, rgba(51, 103, 145, 0.1)); color: var(--muted); text-transform: uppercase; font-size: 11px; font-weight: 700; }
+        tr:hover { background: color-mix(in srgb, var(--bg) 80%, #fff); }
+        .table-name { font-weight: 700; color: var(--brand-postgres); }
+        .numeric { text-align: right; font-family: 'JetBrains Mono', monospace; }
+        th.numeric-header { text-align: right; }
+    </style>
+</head>
+
+<body>
+    <div class="header">
+        <div>
+            <h1>ActMon - Postgres Connect</h1>
+            <div class="meta">Connection: {{ connection.name }} → Database: {{ database_name }}</div>
+        </div>
+        <div>
+            <a href="{% url 'postgres_dashboard_detail' connection.id %}">&larr; Back to connection</a>
+        </div>
+    </div>
+
+    <div class="container">
+        {% if error %}
+        <div class="error-message">{{ error }}</div>
+        {% endif %}
+
+        <div style="margin-bottom: 20px;">
+            <a href="{% url 'postgres_dashboard_detail' connection.id %}" class="btn-connect">&larr; Back to connection</a>
+        </div>
+
+        <div class="panel">
+            <h2 class="panel-title">Tables in {{ database_name }}</h2>
+            <div class="data-table-container">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Schema</th>
+                            <th>Table name</th>
+                            <th class="numeric-header">Size (MB)</th>
+                            <th class="numeric-header">Rows (approx)</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for t in tables %}
+                        <tr>
+                            <td>{{ t.schema }}</td>
+                            <td class="table-name">{{ t.table_name }}</td>
+                            <td class="numeric">{{ t.size_mb }}</td>
+                            <td class="numeric">{% if t.approx_rows is not None %}{{ t.approx_rows }}{% else %}NA{% endif %}</td>
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="4" style="text-align:center; padding: 24px; color: var(--muted);">
+                                No user tables in this database.
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</body>
+
+</html>
