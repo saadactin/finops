@@ -218,8 +218,9 @@
                     <input type="password" id="password" name="password" placeholder="Optional" autocomplete="new-password">
                 </div>
 
-                <div style="flex-basis: 100%; margin-top: 10px;">
-                    <button type="submit" class="btn-connect">Save ClickHouse Connection</button>
+                <div style="flex-basis: 100%; margin-top: 10px; display:flex; gap:10px; flex-wrap:wrap;">
+                    <button type="button" class="btn-connect" id="btn-ch-test">Test Connection</button>
+                    <button type="submit" class="btn-connect" id="btn-ch-save">Save ClickHouse Connection</button>
                 </div>
             </form>
         </div>
@@ -284,6 +285,53 @@
             applyTheme();
         }
         applyTheme();
+
+        function getCookie(name) {
+            let cookieValue = null;
+            if (document.cookie && document.cookie !== '') {
+                const cookies = document.cookie.split(';');
+                for (let i = 0; i < cookies.length; i++) {
+                    const cookie = cookies[i].trim();
+                    if (cookie.substring(0, name.length + 1) === (name + '=')) {
+                        cookieValue = decodeURIComponent(cookie.substring(name.length + 1));
+                        break;
+                    }
+                }
+            }
+            return cookieValue;
+        }
+
+        let chTestOk = false;
+        const chForm = document.querySelector('.connection-form');
+        const btnChTest = document.getElementById('btn-ch-test');
+        const btnChSave = document.getElementById('btn-ch-save');
+
+        if (chForm && btnChTest && btnChSave) {
+            btnChTest.addEventListener('click', function (e) {
+                e.preventDefault();
+                chTestOk = false;
+
+                const formData = new FormData(chForm);
+
+                fetch("{% url 'clickhouse_test_connection' %}", {
+                    method: 'POST',
+                    headers: { 'X-CSRFToken': getCookie('csrftoken') },
+                    body: formData
+                }).then(r => r.json()).then(data => {
+                    alert(data.message || (data.ok ? 'Connection test completed.' : 'Connection test failed.'));
+                    if (data.ok) chTestOk = true;
+                }).catch(err => {
+                    alert('Connection test failed: ' + err);
+                });
+            });
+
+            chForm.addEventListener('submit', function (e) {
+                if (!chTestOk) {
+                    e.preventDefault();
+                    alert('Please test the connection first.');
+                }
+            });
+        }
     </script>
 </body>
 

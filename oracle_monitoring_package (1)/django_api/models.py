@@ -735,3 +735,32 @@ class ClickhouseConnection(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class MySQLConnection(models.Model):
+    name = models.CharField(max_length=100, unique=True)
+    host = models.CharField(max_length=255)
+    port = models.IntegerField(null=True, blank=True, default=3306)
+    database = models.CharField(max_length=100, default='', blank=True)
+    username = models.CharField(max_length=100, blank=True, default='')
+    password = models.CharField(max_length=255, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.name
+
+
+class OracleConnection(models.Model):
+    name = models.CharField(max_length=100, unique=True)
+    host = models.CharField(max_length=255)
+    port = models.IntegerField(null=True, blank=True, default=1521)
+    service_name = models.CharField(max_length=100, blank=True, default='')
+    sid = models.CharField(max_length=100, blank=True, default='')
+    username = models.CharField(max_length=100, blank=True, default='')
+    password = models.CharField(max_length=255, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.name

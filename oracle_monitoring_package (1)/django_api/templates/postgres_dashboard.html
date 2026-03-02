@@ -313,8 +313,9 @@
                     </select>
                 </div>
 
-                <div style="flex-basis: 100%; margin-top: 10px;">
-                    <button type="submit" class="btn-connect">Save Postgres Connection</button>
+                <div style="flex-basis: 100%; margin-top: 10px; display:flex; gap:10px; flex-wrap:wrap;">
+                    <button type="button" class="btn-connect" id="btn-pg-test">Test Connection</button>
+                    <button type="submit" class="btn-connect" id="btn-pg-save">Save Postgres Connection</button>
                 </div>
             </form>
         </div>
@@ -379,6 +380,53 @@
             applyTheme();
         }
         applyTheme();
+
+        function getCookie(name) {
+            let cookieValue = null;
+            if (document.cookie && document.cookie !== '') {
+                const cookies = document.cookie.split(';');
+                for (let i = 0; i < cookies.length; i++) {
+                    const cookie = cookies[i].trim();
+                    if (cookie.substring(0, name.length + 1) === (name + '=')) {
+                        cookieValue = decodeURIComponent(cookie.substring(name.length + 1));
+                        break;
+                    }
+                }
+            }
+            return cookieValue;
+        }
+
+        let pgTestOk = false;
+        const pgForm = document.querySelector('.connection-form');
+        const btnPgTest = document.getElementById('btn-pg-test');
+        const btnPgSave = document.getElementById('btn-pg-save');
+
+        if (pgForm && btnPgTest && btnPgSave) {
+            btnPgTest.addEventListener('click', function (e) {
+                e.preventDefault();
+                pgTestOk = false;
+
+                const formData = new FormData(pgForm);
+
+                fetch("{% url 'postgres_test_connection' %}", {
+                    method: 'POST',
+                    headers: { 'X-CSRFToken': getCookie('csrftoken') },
+                    body: formData
+                }).then(r => r.json()).then(data => {
+                    alert(data.message || (data.ok ? 'Connection test completed.' : 'Connection test failed.'));
+                    if (data.ok) pgTestOk = true;
+                }).catch(err => {
+                    alert('Connection test failed: ' + err);
+                });
+            });
+
+            pgForm.addEventListener('submit', function (e) {
+                if (!pgTestOk) {
+                    e.preventDefault();
+                    alert('Please test the connection first.');
+                }
+            });
+        }
     </script>
 </body>
 

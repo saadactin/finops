@@ -8,7 +8,7 @@ from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User, Group
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.http import require_http_methods
-from django.http import HttpResponse, HttpResponseForbidden
+from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.db.models import Avg, Max, Min, Q, Count, Sum
 from django.db import transaction
 from django.utils import timezone
@@ -8903,25 +8903,34 @@ def export_agent_pdf(request, agent_name):
     response["Content-Disposition"] = f'attachment; filename="{agent_name}_report.pdf"'
     return response
 
-from .models import MongoConnection, PostgresConnection, ClickhouseConnection
+from .models import MongoConnection, PostgresConnection, ClickhouseConnection, MySQLConnection, OracleConnection
 
 @login_required
 def mongo_dashboard(request):
     import urllib.parse
+    from pymongo import MongoClient
     
     if request.method == 'POST':
         name = request.POST.get('name', '').strip()
         protocol = request.POST.get('protocol', 'mongodb://')
-        host = request.POST.get('host', '127.0.0.1')
+        host = request.POST.get('host', '127.0.0.1').strip()
         port = request.POST.get('port', '')
-        database = request.POST.get('database', '')
-        username = request.POST.get('username', '')
+        database = request.POST.get('database', '').strip()
+        username = request.POST.get('username', '').strip()
         password = request.POST.get('password', '')
-        auth_source = request.POST.get('auth_source', '')
-        
+        auth_source = request.POST.get('auth_source', '').strip()
+
         if not name or not host:
-            return render(request, 'mongo_dashboard.html', {'error': 'Connection Name and Host are required.', 'connections': MongoConnection.objects.all()})
-            
+            return render(
+                request,
+                'mongo_dashboard.html',
+                {
+                    'error': 'Connection Name and Host are required.',
+                    'connections': MongoConnection.objects.all(),
+                },
+            )
+
+        # Optional: trust that the user has already tested the connection on the client.
         try:
             MongoConnection.objects.create(
                 name=name,
@@ -8931,15 +8940,68 @@ def mongo_dashboard(request):
                 database=database,
                 username=username,
                 password=password,
-                auth_source=auth_source
+                auth_source=auth_source,
             )
             from django.shortcuts import redirect
+
             return redirect('mongo_dashboard')
         except Exception as e:
-            return render(request, 'mongo_dashboard.html', {'error': f'Failed to save connection: {str(e)}', 'connections': MongoConnection.objects.all()})
+            return render(
+                request,
+                'mongo_dashboard.html',
+                {
+                    'error': f'Failed to save connection: {str(e)}',
+                    'connections': MongoConnection.objects.all(),
+                },
+            )
 
     connections = MongoConnection.objects.all()
     return render(request, 'mongo_dashboard.html', {'connections': connections})
+
+
+@login_required
+@require_http_methods(["POST"])
+def mongo_test_connection(request):
+    import urllib.parse
+    from pymongo import MongoClient
+
+    protocol = request.POST.get('protocol', 'mongodb://')
+    host = request.POST.get('host', '127.0.0.1').strip()
+    port = request.POST.get('port', '')
+    database = request.POST.get('database', '').strip()
+    username = request.POST.get('username', '').strip()
+    password = request.POST.get('password', '')
+    auth_source = request.POST.get('auth_source', '').strip()
+
+    if not host:
+        return JsonResponse({'ok': False, 'message': 'Host is required.'})
+
+    try:
+        uri = protocol
+        if username or password:
+            user_enc = urllib.parse.quote_plus(username)
+            pass_enc = urllib.parse.quote_plus(password) if password else ''
+            uri += f"{user_enc}:{pass_enc}@"
+
+        uri += host
+        if port and protocol == 'mongodb://':
+            uri += f":{port}"
+
+        uri += "/"
+        if database:
+            uri += urllib.parse.quote_plus(database)
+
+        params = []
+        if auth_source:
+            params.append(f"authSource={urllib.parse.quote_plus(auth_source)}")
+        if params:
+            uri += "?" + "&".join(params)
+
+        client = MongoClient(uri, serverSelectionTimeoutMS=2000)
+        client.admin.command('ping')
+        return JsonResponse({'ok': True, 'message': 'MongoDB connection successful.'})
+    except Exception as e:
+        return JsonResponse({'ok': False, 'message': f'Connection failed: {str(e)}'})
 
 @login_required
 def mongo_connection_delete(request, connection_id):
@@ -9556,6 +9618,41 @@ def postgres_dashboard(request):
 
 
 @login_required
+@require_http_methods(["POST"])
+def postgres_test_connection(request):
+    host = request.POST.get('host', '').strip()
+    port = request.POST.get('port', '5432')
+    database = request.POST.get('database', '').strip() or 'postgres'
+    username = request.POST.get('username', '').strip()
+    password = request.POST.get('password', '')
+    sslmode = request.POST.get('sslmode', '').strip()
+
+    if not host:
+        return JsonResponse({'ok': False, 'message': 'Host is required.'})
+
+    try:
+        import psycopg2
+
+        conn_params = {
+            'host': host,
+            'port': int(port) if port else 5432,
+            'dbname': database,
+        }
+        if username:
+            conn_params['user'] = username
+        if password:
+            conn_params['password'] = password
+        if sslmode:
+            conn_params['sslmode'] = sslmode
+
+        pg_conn = psycopg2.connect(**conn_params)
+        pg_conn.close()
+        return JsonResponse({'ok': True, 'message': 'Postgres connection successful.'})
+    except Exception as e:
+        return JsonResponse({'ok': False, 'message': f'Connection failed: {str(e)}'})
+
+
+@login_required
 def postgres_connection_delete(request, connection_id):
     from django.shortcuts import redirect, get_object_or_404
     conn = get_object_or_404(PostgresConnection, id=connection_id)
@@ -9918,6 +10015,52 @@ def clickhouse_dashboard(request):
 
     connections = ClickhouseConnection.objects.all()
     return render(request, 'clickhouse_dashboard.html', {'connections': connections})
+
+
+@login_required
+@require_http_methods(["POST"])
+def clickhouse_test_connection(request):
+    host = request.POST.get('host', '').strip()
+    port = request.POST.get('port', '').strip() or '9000'
+    database = request.POST.get('database', '').strip() or 'default'
+    username = request.POST.get('username', '').strip()
+    password = request.POST.get('password', '')
+    protocol = request.POST.get('protocol', 'native').strip() or 'native'
+
+    if not host:
+        return JsonResponse({'ok': False, 'message': 'Host is required.'})
+
+    try:
+        if protocol == 'http':
+            import clickhouse_connect
+
+            client = clickhouse_connect.get_client(
+                host=host,
+                port=int(port) if port else 8123,
+                username=username or 'default',
+                password=password or '',
+                database=database or 'default',
+                connect_timeout=5,
+                send_receive_timeout=10,
+            )
+            client.query('SELECT 1')
+        else:
+            from clickhouse_driver import Client
+
+            client = Client(
+                host=host,
+                port=int(port) if port else 9000,
+                user=username or 'default',
+                password=password or '',
+                database=database or 'default',
+                connect_timeout=5,
+                send_receive_timeout=5,
+            )
+            client.execute('SELECT 1')
+
+        return JsonResponse({'ok': True, 'message': 'ClickHouse connection successful.'})
+    except Exception as e:
+        return JsonResponse({'ok': False, 'message': f'Connection failed: {str(e)}'})
 
 
 @login_required
@@ -10348,3 +10491,929 @@ def clickhouse_database_tables(request, connection_id, database_name):
         context['error'] = str(e)
 
     return render(request, 'clickhouse_database_tables.html', context)
+
+
+@login_required
+def mysql_dashboard(request):
+    from django.shortcuts import redirect
+    if request.method == 'POST':
+        name = request.POST.get('name', '').strip()
+        host = request.POST.get('host', '').strip()
+        port = request.POST.get('port', '3306')
+        database = request.POST.get('database', '').strip()
+        username = request.POST.get('username', '').strip()
+        password = request.POST.get('password', '')
+        if not name or not host:
+            return render(request, 'mysql_dashboard.html', {
+                'error': 'Connection Name and Host are required.',
+                'connections': MySQLConnection.objects.all()
+            })
+        try:
+            MySQLConnection.objects.create(
+                name=name,
+                host=host,
+                port=int(port) if port else 3306,
+                database=database,
+                username=username,
+                password=password
+            )
+            return redirect('mysql_dashboard')
+        except Exception as e:
+            return render(request, 'mysql_dashboard.html', {
+                'error': f'Failed to save connection: {str(e)}',
+                'connections': MySQLConnection.objects.all()
+            })
+    connections = MySQLConnection.objects.all()
+    return render(request, 'mysql_dashboard.html', {'connections': connections})
+
+
+@login_required
+@require_http_methods(["POST"])
+def mysql_test_connection(request):
+    host = request.POST.get('host', '').strip()
+    port = request.POST.get('port', '3306')
+    database = request.POST.get('database', '').strip()
+    username = request.POST.get('username', '').strip()
+    password = request.POST.get('password', '')
+
+    if not host:
+        return JsonResponse({'ok': False, 'message': 'Host is required.'})
+
+    try:
+        import mysql.connector
+
+        db_conn = mysql.connector.connect(
+            host=host,
+            port=int(port) if port else 3306,
+            database=database or None,
+            user=username or None,
+            password=password or None,
+            connection_timeout=5,
+        )
+        db_conn.close()
+        return JsonResponse({'ok': True, 'message': 'MySQL connection successful.'})
+    except Exception as e:
+        return JsonResponse({'ok': False, 'message': f'Connection failed: {str(e)}'})
+
+
+@login_required
+def mysql_connection_delete(request, connection_id):
+    from django.shortcuts import redirect, get_object_or_404
+    conn = get_object_or_404(MySQLConnection, id=connection_id)
+    if request.method == 'POST':
+        conn.delete()
+        return redirect('mysql_dashboard')
+    return redirect('mysql_dashboard')
+
+
+@login_required
+def mysql_dashboard_detail(request, connection_id):
+    import json
+    from datetime import datetime, timedelta
+    from django.shortcuts import get_object_or_404
+
+    conn = get_object_or_404(MySQLConnection, id=connection_id)
+    context = {
+        'error': '',
+        'connection': conn,
+        'databases': [],
+        'health_summary': None,
+        'connections_detail': None,
+        'memory': None,
+        'process_list': [],
+        'long_running_queries': [],
+        'replication': None,
+        'network': None,
+        'query_stats': None,
+        'slow_query_config': None,
+        'chart_data': '{}',
+        'total_size_mb': 0,
+        'total_size_gb': 0,
+        'total_tables': 0,
+    }
+
+    def _get_status(cursor, key):
+        try:
+            cursor.execute("SHOW GLOBAL STATUS LIKE %s", (key,))
+            row = cursor.fetchone()
+            if not row:
+                return None
+            val = row.get('Value', row[1]) if isinstance(row, dict) else row[1]
+            return int(val) if val is not None else None
+        except Exception:
+            return None
+
+    def _get_variable(cursor, key):
+        try:
+            cursor.execute("SHOW VARIABLES LIKE %s", (key,))
+            row = cursor.fetchone()
+            if not row:
+                return None
+            return row.get('Value', row[1]) if isinstance(row, dict) else row[1]
+        except Exception:
+            return None
+
+    try:
+        import mysql.connector
+        db_conn = mysql.connector.connect(
+            host=conn.host,
+            port=conn.port or 3306,
+            user=conn.username or None,
+            password=conn.password or None,
+            database=conn.database or None,
+            connection_timeout=5,
+        )
+        cur = db_conn.cursor(dictionary=True)
+
+        # Version
+        try:
+            cur.execute("SELECT VERSION() AS v")
+            row = cur.fetchone()
+            context['version'] = row.get('v', row.get('VERSION()', 'NA')) if row else 'NA'
+        except Exception:
+            context['version'] = 'NA'
+
+        # Uptime and last restart
+        uptime_seconds = _get_status(cur, 'Uptime')
+
+        uptime_str = None
+        last_restart = None
+        if uptime_seconds is not None:
+            days, r = divmod(uptime_seconds, 86400)
+            hours, r = divmod(r, 3600)
+            mins, secs = divmod(r, 60)
+            uptime_str = f"{int(days)}d {int(hours)}h {int(mins)}m" if days else f"{int(hours)}h {int(mins)}m"
+            last_restart = (datetime.utcnow() - timedelta(seconds=uptime_seconds)).strftime('%Y-%m-%d %H:%M UTC')
+
+        # Host name
+        try:
+            cur.execute("SELECT @@hostname AS h")
+            row = cur.fetchone()
+            host_name = (row.get('h') or row.get('@@hostname') or conn.host) if row else conn.host
+        except Exception:
+            host_name = conn.host
+
+        # Replication
+        replication_state = 'STANDALONE'
+        repl_data = None
+        try:
+            cur.execute("SHOW REPLICA STATUS")
+            repl_rows = cur.fetchall()
+        except Exception:
+            try:
+                cur.execute("SHOW SLAVE STATUS")
+                repl_rows = cur.fetchall()
+            except Exception:
+                repl_rows = []
+        if repl_rows and len(repl_rows) > 0:
+            replication_state = 'REPLICA'
+            repl_data = repl_rows[0] if isinstance(repl_rows[0], dict) else dict(zip([d[0] for d in cur.description], repl_rows[0])) if cur.description else None
+
+        # Connections
+        threads_connected = _get_status(cur, 'Threads_connected')
+        max_conn = _get_variable(cur, 'max_connections')
+        if max_conn is not None:
+            try:
+                max_conn = int(max_conn)
+            except (ValueError, TypeError):
+                max_conn = None
+        connection_usage_pct = round(100 * threads_connected / max_conn, 1) if (threads_connected is not None and max_conn) else None
+        context['connections_detail'] = {
+            'current': threads_connected,
+            'max': max_conn,
+            'connection_usage_pct': connection_usage_pct,
+        }
+
+        # InnoDB buffer pool / cache usage
+        cache_usage_pct = None
+        try:
+            read_requests = _get_status(cur, 'Innodb_buffer_pool_read_requests')
+            reads = _get_status(cur, 'Innodb_buffer_pool_reads')
+            if read_requests is not None and reads is not None and (read_requests + reads) > 0:
+                cache_usage_pct = round(100 * read_requests / (read_requests + reads), 1)
+        except Exception:
+            pass
+        pages_data = _get_status(cur, 'Innodb_buffer_pool_pages_data')
+        pages_total = _get_status(cur, 'Innodb_buffer_pool_pages_total')
+        if cache_usage_pct is None and pages_total and pages_total > 0 and pages_data is not None:
+            cache_usage_pct = round(100 * pages_data / pages_total, 1)
+        buffer_pool_size = _get_variable(cur, 'innodb_buffer_pool_size')
+        if buffer_pool_size is not None:
+            try:
+                buffer_pool_size = int(buffer_pool_size)
+            except (ValueError, TypeError):
+                buffer_pool_size = None
+        context['memory'] = {
+            'buffer_pool_size_mb': round(buffer_pool_size / (1024 * 1024), 2) if buffer_pool_size else None,
+            'pages_data': pages_data,
+            'pages_total': pages_total,
+            'read_requests': _get_status(cur, 'Innodb_buffer_pool_read_requests'),
+            'reads': _get_status(cur, 'Innodb_buffer_pool_reads'),
+            'cache_usage_pct': cache_usage_pct,
+        }
+
+        # Default storage engine
+        storage_engine = _get_variable(cur, 'default_storage_engine') or 'InnoDB'
+
+        # Databases, tables, sizes from information_schema
+        try:
+            cur.execute("""
+                SELECT table_schema AS db_name,
+                       COUNT(*) AS tables_count,
+                       COALESCE(SUM(data_length + index_length), 0) AS size_bytes
+                FROM information_schema.TABLES
+                WHERE table_schema NOT IN ('information_schema', 'performance_schema', 'sys', 'mysql')
+                GROUP BY table_schema
+                ORDER BY table_schema
+            """)
+            rows = cur.fetchall()
+            db_list = []
+            total_size_bytes = 0
+            total_tables = 0
+            for row in rows:
+                if isinstance(row, dict):
+                    db_name = row.get('db_name')
+                    tables_count = int(row.get('tables_count', 0))
+                    size_bytes = int(row.get('size_bytes', 0) or 0)
+                else:
+                    db_name = row[0]
+                    tables_count = int(row[1] or 0)
+                    size_bytes = int(row[2] or 0)
+                total_size_bytes += size_bytes
+                total_tables += tables_count
+                db_list.append({
+                    'name': db_name,
+                    'tables_count': tables_count,
+                    'size_mb': round(size_bytes / (1024 * 1024), 2),
+                })
+            context['databases'] = db_list
+            context['total_size_mb'] = round(total_size_bytes / (1024 * 1024), 2)
+            context['total_size_gb'] = round(context['total_size_mb'] / 1024, 2)
+            context['total_tables'] = total_tables
+        except Exception:
+            pass
+
+        # Process list
+        try:
+            cur.execute("SHOW FULL PROCESSLIST")
+            cols = [d[0] for d in cur.description] if cur.description else []
+            for row in cur.fetchall():
+                if isinstance(row, dict):
+                    context['process_list'].append(row)
+                else:
+                    context['process_list'].append(dict(zip(cols, row)))
+        except Exception:
+            pass
+
+        # Long-running queries (time >= 1 second)
+        for p in context['process_list']:
+            t = p.get('Time') or p.get('time') or 0
+            try:
+                t = int(t)
+            except (ValueError, TypeError):
+                t = 0
+            if t >= 1 and (p.get('Info') or p.get('info') or '').strip():
+                context['long_running_queries'].append(p)
+
+        # Replication data for panel (filter to key fields, convert bytes to str for template)
+        if repl_data and isinstance(repl_data, dict):
+            repl_keys = [
+                'Slave_IO_Running', 'Slave_SQL_Running', 'Replica_IO_Running', 'Replica_SQL_Running',
+                'Seconds_Behind_Master', 'Replica_SQL_Running_State', 'Master_Host', 'Source_Host',
+            ]
+            ctx_repl = {}
+            for k, v in repl_data.items():
+                if k in repl_keys and v is not None:
+                    ctx_repl[k] = v.decode('utf-8', errors='replace') if isinstance(v, bytes) else str(v)
+            context['replication'] = ctx_repl if ctx_repl else None
+        else:
+            context['replication'] = repl_data
+
+        # Network
+        bytes_in = _get_status(cur, 'Bytes_received')
+        bytes_out = _get_status(cur, 'Bytes_sent')
+        context['network'] = {
+            'bytes_received': bytes_in,
+            'bytes_sent': bytes_out,
+        }
+
+        # Query stats
+        context['query_stats'] = {
+            'Com_select': _get_status(cur, 'Com_select'),
+            'Com_insert': _get_status(cur, 'Com_insert'),
+            'Com_update': _get_status(cur, 'Com_update'),
+            'Com_delete': _get_status(cur, 'Com_delete'),
+            'Questions': _get_status(cur, 'Questions'),
+            'Slow_queries': _get_status(cur, 'Slow_queries'),
+        }
+
+        # Slow query config
+        context['slow_query_config'] = {
+            'slow_query_log': _get_variable(cur, 'slow_query_log'),
+            'long_query_time': _get_variable(cur, 'long_query_time'),
+        }
+
+        # Health summary
+        context['health_summary'] = {
+            'uptime': uptime_str,
+            'last_restart': last_restart,
+            'host_name': host_name,
+            'version': context.get('version', 'NA'),
+            'replication_state': replication_state,
+            'connection_usage_pct': connection_usage_pct,
+            'cache_usage_pct': cache_usage_pct,
+            'total_databases': len(context.get('databases', [])),
+            'total_tables': context.get('total_tables', 0),
+            'total_size_mb': context.get('total_size_mb'),
+            'total_size_gb': context.get('total_size_gb'),
+            'current_connections': threads_connected,
+            'max_connections': max_conn,
+            'storage_engine': storage_engine,
+        }
+        context['success_msg'] = 'Connection successful!'
+
+        # Chart data
+        try:
+            chart_dict = {
+                'connection_pct': connection_usage_pct,
+                'cache_pct': cache_usage_pct,
+                'db_sizes': [{'name': d['name'], 'size_mb': d['size_mb']} for d in context.get('databases', [])],
+            }
+            qs = context.get('query_stats') or {}
+            chart_dict['query_stats'] = {
+                'labels': ['Com_select', 'Com_insert', 'Com_update', 'Com_delete'],
+                'values': [
+                    qs.get('Com_select') or 0,
+                    qs.get('Com_insert') or 0,
+                    qs.get('Com_update') or 0,
+                    qs.get('Com_delete') or 0,
+                ],
+            }
+            context['chart_data'] = json.dumps(chart_dict)
+        except Exception:
+            pass
+
+        cur.close()
+        db_conn.close()
+
+    except Exception as e:
+        context['error'] = f'Error connecting to MySQL: {str(e)}'
+
+    return render(request, 'mysql_dashboard_detail.html', context)
+
+
+@login_required
+def mysql_database_tables(request, connection_id, database_name):
+    from django.shortcuts import get_object_or_404
+
+    conn = get_object_or_404(MySQLConnection, id=connection_id)
+    context = {
+        'connection': conn,
+        'database_name': database_name,
+        'tables': [],
+        'error': '',
+    }
+
+    try:
+        import mysql.connector
+        db_conn = mysql.connector.connect(
+            host=conn.host,
+            port=conn.port or 3306,
+            user=conn.username or None,
+            password=conn.password or None,
+            database=database_name,
+            connection_timeout=5,
+        )
+        cur = db_conn.cursor(dictionary=True)
+        cur.execute("""
+            SELECT table_name, engine, table_rows,
+                   ROUND(COALESCE(data_length + index_length, 0) / 1048576, 2) AS size_mb
+            FROM information_schema.TABLES
+            WHERE table_schema = %s
+            ORDER BY (data_length + index_length) DESC
+        """, (database_name,))
+        for row in cur.fetchall():
+            context['tables'].append({
+                'table_name': row.get('table_name', row.get('TABLE_NAME', '')),
+                'engine': row.get('engine', row.get('ENGINE', '')),
+                'rows': row.get('table_rows', row.get('TABLE_ROWS')),
+                'size_mb': row.get('size_mb', 0),
+            })
+        cur.close()
+        db_conn.close()
+    except Exception as e:
+        context['error'] = str(e)
+
+    return render(request, 'mysql_database_tables.html', context)
+
+
+@login_required
+def oracle_dashboard(request):
+    from django.shortcuts import redirect
+
+    if request.method == 'POST':
+        name = request.POST.get('name', '').strip()
+        host = request.POST.get('host', '').strip()
+        port = request.POST.get('port', '').strip() or '1521'
+        service_name = request.POST.get('service_name', '').strip()
+        sid = request.POST.get('sid', '').strip()
+        username = request.POST.get('username', '').strip()
+        password = request.POST.get('password', '')
+
+        if not name or not host:
+            return render(request, 'oracle_dashboard.html', {
+                'error': 'Connection Name and Host are required.',
+                'connections': OracleConnection.objects.all(),
+            })
+
+        try:
+            OracleConnection.objects.create(
+                name=name,
+                host=host,
+                port=int(port) if port else 1521,
+                service_name=service_name,
+                sid=sid,
+                username=username,
+                password=password,
+            )
+            return redirect('oracle_dashboard')
+        except Exception as e:
+            return render(request, 'oracle_dashboard.html', {
+                'error': f'Failed to save connection: {str(e)}',
+                'connections': OracleConnection.objects.all(),
+            })
+
+    connections = OracleConnection.objects.all()
+    return render(request, 'oracle_dashboard.html', {'connections': connections})
+
+
+@login_required
+@require_http_methods(["POST"])
+def oracle_test_connection(request):
+    host = request.POST.get('host', '').strip()
+    port = request.POST.get('port', '').strip() or '1521'
+    service_name = request.POST.get('service_name', '').strip()
+    sid = request.POST.get('sid', '').strip()
+    username = request.POST.get('username', '').strip()
+    password = request.POST.get('password', '')
+
+    if not host:
+        return JsonResponse({'ok': False, 'message': 'Host is required.'})
+
+    try:
+        import oracledb
+
+        connect_kwargs = {
+            'host': host,
+            'port': int(port) if port else 1521,
+            'user': username or None,
+            'password': password or None,
+            'timeout': 5,
+        }
+
+        if service_name:
+            connect_kwargs['service_name'] = service_name
+        elif sid:
+            connect_kwargs['sid'] = sid
+
+        db_conn = oracledb.connect(**connect_kwargs)
+        db_conn.close()
+        return JsonResponse({'ok': True, 'message': 'Oracle connection successful.'})
+    except Exception as e:
+        return JsonResponse({'ok': False, 'message': f'Connection failed: {str(e)}'})
+
+
+@login_required
+def oracle_connection_delete(request, connection_id):
+    from django.shortcuts import redirect, get_object_or_404
+
+    conn = get_object_or_404(OracleConnection, id=connection_id)
+    if request.method == 'POST':
+        conn.delete()
+        return redirect('oracle_dashboard')
+    return redirect('oracle_dashboard')
+
+
+@login_required
+def oracle_dashboard_detail(request, connection_id):
+    import json
+    from datetime import datetime, timedelta
+    from django.shortcuts import get_object_or_404
+
+    conn = get_object_or_404(OracleConnection, id=connection_id)
+    context = {
+        'error': '',
+        'connection': conn,
+        'databases': [],
+        'health_summary': None,
+        'connections_detail': None,
+        'memory': None,
+        'process_list': [],
+        'long_running_sessions': [],
+        'wait_events': None,
+        'network': None,
+        'chart_data': '{}',
+        'total_size_mb': 0,
+        'total_size_gb': 0,
+        'total_tables': 0,
+    }
+
+    def _safe_fetch_one_dict(cursor):
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        cols = [d[0] for d in cursor.description]
+        return dict(zip(cols, row))
+
+    try:
+        import oracledb
+
+        host = conn.host
+        port = conn.port or 1521
+        service_name = (conn.service_name or '').strip() or None
+        sid = (conn.sid or '').strip() or None
+
+        connect_kwargs = {
+            'user': conn.username or None,
+            'password': conn.password or None,
+            'host': host,
+            'port': port,
+            'timeout': 5,
+        }
+        if service_name:
+            connect_kwargs['service_name'] = service_name
+        if sid and not service_name:
+            connect_kwargs['sid'] = sid
+
+        db_conn = oracledb.connect(**connect_kwargs)
+        cur = db_conn.cursor()
+
+        # Version & instance/database info
+        version = 'NA'
+        try:
+            cur.execute("SELECT banner FROM v$version WHERE ROWNUM = 1")
+            row = cur.fetchone()
+            if row and row[0]:
+                version = str(row[0]).strip()
+        except Exception:
+            pass
+
+        instance_name = None
+        host_name = conn.host
+        startup_time = None
+        try:
+            cur.execute("SELECT instance_name, host_name, startup_time FROM v$instance")
+            row = cur.fetchone()
+            if row:
+                instance_name = row[0]
+                host_name = row[1] or host_name
+                startup_time = row[2]
+        except Exception:
+            pass
+
+        database_name = None
+        database_role = None
+        open_mode = None
+        try:
+            cur.execute("SELECT name, database_role, open_mode FROM v$database")
+            row = cur.fetchone()
+            if row:
+                database_name = row[0]
+                database_role = row[1]
+                open_mode = row[2]
+        except Exception:
+            pass
+
+        # Uptime & last restart
+        uptime_str = None
+        last_restart = None
+        if startup_time is not None:
+            try:
+                # startup_time is a datetime in DB timezone
+                start_naive = startup_time.replace(tzinfo=None)
+                uptime_seconds = (datetime.utcnow() - start_naive).total_seconds()
+                days, r = divmod(int(max(0, uptime_seconds)), 86400)
+                hours, r = divmod(r, 3600)
+                mins, secs = divmod(r, 60)
+                uptime_str = f"{days}d {hours}h {mins}m" if days else f"{hours}h {mins}m"
+                last_restart = start_naive.strftime('%Y-%m-%d %H:%M UTC')
+            except Exception:
+                uptime_str = None
+                last_restart = None
+
+        # Sessions / connections
+        current_sessions = None
+        max_sessions = None
+        connection_usage_pct = None
+        try:
+            cur.execute("SELECT COUNT(*) FROM v$session WHERE type = 'USER'")
+            row = cur.fetchone()
+            current_sessions = int(row[0]) if row and row[0] is not None else 0
+        except Exception:
+            current_sessions = None
+
+        try:
+            cur.execute(
+                "SELECT current_utilization, limit_value FROM v$resource_limit WHERE resource_name = 'sessions'"
+            )
+            row = cur.fetchone()
+            if row:
+                # row[0] is current utilization; row[1] can be 'UNLIMITED'
+                try:
+                    max_sessions = int(row[1])
+                except (ValueError, TypeError):
+                    max_sessions = None
+        except Exception:
+            max_sessions = None
+
+        if current_sessions is not None and max_sessions:
+            try:
+                connection_usage_pct = round(100 * current_sessions / max_sessions, 1)
+            except Exception:
+                connection_usage_pct = None
+
+        context['connections_detail'] = {
+            'current': current_sessions,
+            'max': max_sessions,
+            'connection_usage_pct': connection_usage_pct,
+        }
+
+        # Buffer cache / cache usage
+        cache_usage_pct = None
+        memory = {}
+        try:
+            cur.execute(
+                """
+                SELECT name, value
+                FROM v$sysstat
+                WHERE name IN ('db block gets', 'consistent gets', 'physical reads')
+                """
+            )
+            stats = {str(name): float(value) for (name, value) in cur.fetchall() or []}
+            db_block_gets = stats.get('db block gets', 0.0)
+            consistent_gets = stats.get('consistent gets', 0.0)
+            physical_reads = stats.get('physical reads', 0.0)
+            logical_reads = db_block_gets + consistent_gets
+            if logical_reads > 0:
+                hit_ratio = 1.0 - (physical_reads / logical_reads)
+                cache_usage_pct = round(hit_ratio * 100.0, 1)
+            memory['db_block_gets'] = db_block_gets
+            memory['consistent_gets'] = consistent_gets
+            memory['physical_reads'] = physical_reads
+        except Exception:
+            pass
+
+        # Total schemas, tables, sizes (dba_segments / all_segments)
+        db_list = []
+        total_size_bytes = 0
+        total_tables = 0
+        total_schemas = 0
+        def _load_segments(view_name):
+            nonlocal db_list, total_size_bytes, total_tables, total_schemas
+            cur.execute(
+                f"""
+                SELECT owner AS schema_name,
+                       COUNT(DISTINCT segment_name) AS segments_count,
+                       SUM(bytes) AS size_bytes
+                FROM {view_name}
+                WHERE segment_type IN ('TABLE', 'TABLE PARTITION', 'TABLE SUBPARTITION')
+                GROUP BY owner
+                ORDER BY owner
+                """
+            )
+            rows = cur.fetchall() or []
+            for schema_name, segments_count, size_bytes in rows:
+                size_bytes = size_bytes or 0
+                total_size_bytes += size_bytes
+                total_tables += int(segments_count or 0)
+                total_schemas += 1
+                db_list.append({
+                    'name': schema_name,
+                    'tables_count': int(segments_count or 0),
+                    'size_mb': round(size_bytes / (1024 * 1024), 2),
+                })
+
+        try:
+            try:
+                _load_segments('dba_segments')
+            except Exception:
+                _load_segments('all_segments')
+        except Exception:
+            db_list = []
+            total_size_bytes = 0
+            total_tables = 0
+            total_schemas = 0
+
+        context['databases'] = db_list
+        context['total_size_mb'] = round(total_size_bytes / (1024 * 1024), 2)
+        context['total_size_gb'] = round(context['total_size_mb'] / 1024, 2) if context['total_size_mb'] else 0
+        context['total_tables'] = total_tables
+
+        # Session activity (process list)
+        try:
+            cur.execute(
+                """
+                SELECT sid, serial#, username, machine, program, status, event,
+                       wait_class, blocking_session, last_call_et, sql_id
+                FROM v$session
+                WHERE username IS NOT NULL
+                ORDER BY last_call_et DESC
+                FETCH FIRST 100 ROWS ONLY
+                """
+            )
+            cols = [d[0] for d in cur.description] if cur.description else []
+            for row in cur.fetchall() or []:
+                context['process_list'].append(dict(zip(cols, row)))
+        except Exception:
+            pass
+
+        # Long-running sessions (>= 60 seconds)
+        for s in context['process_list']:
+            secs = s.get('LAST_CALL_ET') or s.get('last_call_et') or 0
+            try:
+                secs = int(secs)
+            except (ValueError, TypeError):
+                secs = 0
+            status = str(s.get('STATUS') or s.get('status') or '').upper()
+            if secs >= 60 and status == 'ACTIVE':
+                context['long_running_sessions'].append(s)
+
+        # Simple wait events summary (by event name)
+        try:
+            cur.execute(
+                """
+                SELECT event, total_waits, time_waited
+                FROM v$system_event
+                WHERE event NOT LIKE 'SQL*Net message from client%'
+                ORDER BY time_waited DESC
+                FETCH FIRST 20 ROWS ONLY
+                """
+            )
+            cols = [d[0] for d in cur.description] if cur.description else []
+            context['wait_events'] = [dict(zip(cols, row)) for row in cur.fetchall() or []]
+        except Exception:
+            context['wait_events'] = None
+
+        # Network (approximate)
+        try:
+            cur.execute(
+                """
+                SELECT name, value
+                FROM v$sysstat
+                WHERE name IN (
+                    'bytes sent via SQL*Net to client',
+                    'bytes received via SQL*Net from client'
+                )
+                """
+            )
+            stats = {str(name): float(value) for (name, value) in cur.fetchall() or []}
+            context['network'] = {
+                'bytes_sent': stats.get('bytes sent via SQL*Net to client'),
+                'bytes_received': stats.get('bytes received via SQL*Net from client'),
+            }
+        except Exception:
+            context['network'] = None
+
+        # Replication / role
+        if database_role:
+            if 'STANDBY' in str(database_role).upper():
+                replication_state = 'STANDBY'
+            elif 'PRIMARY' in str(database_role).upper():
+                replication_state = 'PRIMARY'
+            else:
+                replication_state = str(database_role)
+        else:
+            replication_state = 'SINGLE'
+
+        # Health summary
+        context['memory'] = memory or None
+        context['health_summary'] = {
+            'uptime': uptime_str,
+            'last_restart': last_restart,
+            'host_name': host_name,
+            'version': version,
+            'database_name': database_name,
+            'database_role': database_role,
+            'open_mode': open_mode,
+            'replication_state': replication_state,
+            'connection_usage_pct': connection_usage_pct,
+            'cache_usage_pct': cache_usage_pct,
+            'total_schemas': total_schemas,
+            'total_tables': total_tables,
+            'total_size_mb': context.get('total_size_mb'),
+            'total_size_gb': context.get('total_size_gb'),
+            'current_sessions': current_sessions,
+            'max_sessions': max_sessions,
+        }
+        context['success_msg'] = 'Connection successful!'
+
+        # Chart data
+        try:
+            session_status_counts = {}
+            for s in context['process_list']:
+                st = str(s.get('STATUS') or s.get('status') or 'UNKNOWN')
+                session_status_counts[st] = session_status_counts.get(st, 0) + 1
+            chart_dict = {
+                'connection_pct': connection_usage_pct,
+                'cache_pct': cache_usage_pct,
+                'db_sizes': [{'name': d['name'], 'size_mb': d['size_mb']} for d in context.get('databases', [])],
+                'session_stats': {
+                    'labels': list(session_status_counts.keys()),
+                    'values': list(session_status_counts.values()),
+                },
+            }
+            context['chart_data'] = json.dumps(chart_dict)
+        except Exception:
+            pass
+
+        try:
+            cur.close()
+            db_conn.close()
+        except Exception:
+            pass
+
+    except Exception as e:
+        context['error'] = f'Error connecting to Oracle: {str(e)}'
+
+    return render(request, 'oracle_dashboard_detail.html', context)
+
+
+@login_required
+def oracle_schema_tables(request, connection_id, schema_name):
+    from django.shortcuts import get_object_or_404
+
+    conn = get_object_or_404(OracleConnection, id=connection_id)
+    context = {
+        'connection': conn,
+        'database_name': schema_name,
+        'tables': [],
+        'error': '',
+    }
+
+    try:
+        import oracledb
+
+        host = conn.host
+        port = conn.port or 1521
+        service_name = (conn.service_name or '').strip() or None
+        sid = (conn.sid or '').strip() or None
+
+        connect_kwargs = {
+            'user': conn.username or None,
+            'password': conn.password or None,
+            'host': host,
+            'port': port,
+            'timeout': 5,
+        }
+        if service_name:
+            connect_kwargs['service_name'] = service_name
+        if sid and not service_name:
+            connect_kwargs['sid'] = sid
+
+        db_conn = oracledb.connect(**connect_kwargs)
+        cur = db_conn.cursor()
+        try:
+            cur.execute(
+                """
+                SELECT t.owner, t.table_name, t.tablespace_name,
+                       t.num_rows,
+                       ROUND(COALESCE(s.bytes, 0) / 1048576, 2) AS size_mb
+                FROM dba_tables t
+                LEFT JOIN dba_segments s
+                  ON s.owner = t.owner AND s.segment_name = t.table_name
+                WHERE t.owner = :schema
+                ORDER BY size_mb DESC NULLS LAST, t.table_name
+                """,
+                schema=schema_name,
+            )
+        except Exception:
+            cur.execute(
+                """
+                SELECT owner, table_name, tablespace_name,
+                       num_rows,
+                       NULL AS size_mb
+                FROM all_tables
+                WHERE owner = :schema
+                ORDER BY table_name
+                """,
+                schema=schema_name,
+            )
+
+        for owner, table_name, tablespace_name, num_rows, size_mb in cur.fetchall() or []:
+            context['tables'].append({
+                'table_name': table_name,
+                'tablespace_name': tablespace_name,
+                'num_rows': num_rows,
+                'size_mb': size_mb if size_mb is not None else 0,
+            })
+
+        try:
+            cur.close()
+            db_conn.close()
+        except Exception:
+            pass
+
+    except Exception as e:
+        context['error'] = str(e)
+
+    return render(request, 'oracle_schema_tables.html', context)
