@@ -29,8 +29,10 @@
         .type.object_storage { background:#cffafe; color:#155e75; }
         .type.other { background:#e2e8f0; color:#334155; }
     </style>
+    {% include 'shared/theme_overrides.html' %}
 </head>
-<body>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
     <div class="header">
         <div><strong>ActMon - Azure Cloud Cost Analysis (Estimated)</strong></div>
         <div>
@@ -55,6 +57,8 @@
             </div>
             {% if selected_account_id %}<input type="hidden" name="account_id" value="{{ selected_account_id }}">{% endif %}
             {% if selected_region %}<input type="hidden" name="region" value="{{ selected_region }}">{% endif %}
+            {% if selected_group %}<input type="hidden" name="group" value="{{ selected_group }}">{% endif %}
+            {% if selected_service %}<input type="hidden" name="service" value="{{ selected_service }}">{% endif %}
             <div>
                 <label>Type Filter</label>
                 <select name="table_type">
@@ -85,12 +89,12 @@
             </div>
             <div><button type="submit">Apply</button></div>
             <div>
-                <a href="?auto_sync=1{% if selected_account_id %}&account_id={{ selected_account_id }}{% endif %}{% if selected_region %}&region={{ selected_region|urlencode }}{% endif %}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost %}&actual_cost=1{% endif %}" style="text-decoration:none;">
+                <a href="?auto_sync=1{% if selected_account_id %}&account_id={{ selected_account_id }}{% endif %}{% if selected_region %}&region={{ selected_region|urlencode }}{% endif %}{% if selected_group %}&group={{ selected_group|urlencode }}{% endif %}{% if selected_service %}&service={{ selected_service|urlencode }}{% endif %}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost %}&actual_cost=1{% endif %}" style="text-decoration:none;">
                     <button type="button">Run Discovery Now</button>
                 </a>
             </div>
             <div>
-                <a href="?{% if selected_account_id %}account_id={{ selected_account_id }}&{% endif %}{% if selected_region %}region={{ selected_region|urlencode }}&{% endif %}cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}&actual_cost=1" style="text-decoration:none;">
+                <a href="?{% if selected_account_id %}account_id={{ selected_account_id }}&{% endif %}{% if selected_region %}region={{ selected_region|urlencode }}&{% endif %}{% if selected_group %}group={{ selected_group|urlencode }}&{% endif %}{% if selected_service %}service={{ selected_service|urlencode }}&{% endif %}cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}&actual_cost=1" style="text-decoration:none;">
                     <button type="button">Fetch Actual Azure Cost</button>
                 </a>
             </div>
@@ -109,7 +113,9 @@
                 {% if selected_account_id %}
                 / <a href="?account_id={{ selected_account_id }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}">{{ selected_account.account_name }}</a>
                 {% endif %}
-                {% if selected_region %}/ <strong>{{ selected_region }}</strong>{% endif %}
+                {% if selected_region %}/ <a href="?account_id={{ selected_account_id }}&region={{ selected_region|urlencode }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost %}&actual_cost=1{% endif %}">{{ selected_region }}</a>{% endif %}
+                {% if selected_group %}/ <a href="?account_id={{ selected_account_id }}&region={{ selected_region|urlencode }}&group={{ selected_group|urlencode }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost %}&actual_cost=1{% endif %}">{{ selected_group }}</a>{% endif %}
+                {% if selected_service %}/ <strong>{{ selected_service }}</strong>{% endif %}
             </div>
         </div>
 
@@ -205,7 +211,7 @@
                 <thead><tr><th>Region</th><th>Estimated Monthly USD</th><th>Estimated {{ cost_period_label }} USD</th><th>Open</th></tr></thead>
                 <tbody>
                     {% for r in top_regions %}
-                    <tr><td>{{ r.name }}</td><td>${{ r.monthly_cost|floatformat:2 }}</td><td>${{ r.period_cost|floatformat:2 }}</td><td><a href="?account_id={{ selected_account_id }}&region={{ r.name|urlencode }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost %}&actual_cost=1{% endif %}">Open Cost Details</a></td></tr>
+                    <tr><td>{{ r.name }}</td><td>${{ r.monthly_cost|floatformat:2 }}</td><td>${{ r.period_cost|floatformat:2 }}</td><td><a href="?account_id={{ selected_account_id }}&region={{ r.name|urlencode }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost %}&actual_cost=1{% endif %}">Open Resource Groups</a></td></tr>
                     {% empty %}<tr><td colspan="4">No region data.</td></tr>{% endfor %}
                 </tbody>
             </table>
@@ -230,9 +236,58 @@
             </table>
             <h4 style="margin:12px 0 6px;">Cost by Resource Group</h4>
             <table>
-                <thead><tr><th>Resource Group</th><th>Estimated Monthly USD</th><th>Estimated {{ cost_period_label }} USD</th></tr></thead>
-                <tbody>{% for g in by_group_rows %}<tr><td>{{ g.name }}</td><td>${{ g.monthly_cost|floatformat:2 }}</td><td>${{ g.period_cost|floatformat:2 }}</td></tr>{% empty %}<tr><td colspan="3">No resource-group cost data.</td></tr>{% endfor %}</tbody>
+                <thead><tr><th>Resource Group</th><th>Estimated Monthly USD</th><th>Estimated {{ cost_period_label }} USD</th><th>Open</th></tr></thead>
+                <tbody>
+                    {% for g in by_group_rows %}
+                    <tr>
+                        <td>{{ g.name }}</td>
+                        <td>${{ g.monthly_cost|floatformat:2 }}</td>
+                        <td>${{ g.period_cost|floatformat:2 }}</td>
+                        <td><a href="?account_id={{ selected_account_id }}&region={{ selected_region|urlencode }}&group={{ g.name|urlencode }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost %}&actual_cost=1{% endif %}">Open Services</a></td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="4">No resource-group cost data.</td></tr>
+                    {% endfor %}
+                </tbody>
             </table>
+            {% if selected_group and not selected_service %}
+            <h4 style="margin:12px 0 6px;">Services Under Resource Group - {{ selected_group }}</h4>
+            <table>
+                <thead><tr><th>Service</th><th>Estimated Monthly USD</th><th>Estimated {{ cost_period_label }} USD</th><th>Open</th></tr></thead>
+                <tbody>
+                    {% for s in group_service_rows %}
+                    <tr>
+                        <td>{{ s.name }}</td>
+                        <td>${{ s.monthly_cost|floatformat:2 }}</td>
+                        <td>${{ s.period_cost|floatformat:2 }}</td>
+                        <td><a href="?account_id={{ selected_account_id }}&region={{ selected_region|urlencode }}&group={{ selected_group|urlencode }}&service={{ s.name|urlencode }}&cost_period={{ cost_period_key }}&table_type={{ table_type }}&table_state={{ table_state }}&table_cost={{ table_cost }}{% if actual_cost %}&actual_cost=1{% endif %}">Open Resources</a></td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="4">No services found in selected resource group.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% endif %}
+            {% if selected_group and selected_service %}
+            <h4 style="margin:12px 0 6px;">Individual Resource Cost - {{ selected_service }} ({{ selected_group }})</h4>
+            <table>
+                <thead><tr><th>Resource</th><th>Service</th><th>Type</th><th>State</th><th>Estimated Monthly USD</th><th>Rate Source</th></tr></thead>
+                <tbody>
+                    {% for row in service_scope_rows %}
+                    <tr>
+                        <td>{{ row.resource.resource_name }}</td>
+                        <td>{{ row.resource.service_name|default:"-" }}</td>
+                        <td><span class="type {{ row.resource.resource_type }}">{{ row.resource.resource_type }}</span></td>
+                        <td>{{ row.resource.lifecycle_state|default:"-" }}</td>
+                        <td>${{ row.monthly_cost|floatformat:2 }}</td>
+                        <td>{{ row.cost_source }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="6">No resources found for selected service.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% endif %}
             <h4 style="margin:12px 0 6px;">Stopped But Billed Instances</h4>
             <table>
                 <thead><tr><th>Resource Group</th><th>Instance</th><th>State</th><th>Estimated Monthly USD</th></tr></thead>
@@ -315,3 +370,6 @@
     </div>
 </body>
 </html>
+
+
+

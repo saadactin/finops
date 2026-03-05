@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Register Database</title>
+    <style>
+        :root {
+            --bg: #eef3f9;
+            --panel: #ffffff;
+            --ink: #10243a;
+            --muted: #5f7388;
+            --brand: #0f4c75;
+            --line: #d9e3ef;
+            --shadow: 0 8px 24px rgba(15, 76, 117, 0.08);
+        }
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, sans-serif; background: radial-gradient(circle at top right, #dce9f8 0%, var(--bg) 35%, #eef3f9 100%); color: var(--ink); }
+        .container { max-width: 980px; margin: 14px auto; padding: 0 10px 16px; }
+        .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 10px; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; box-shadow: var(--shadow); }
+        .toolbar .title { font-size: 14px; font-weight: 800; color: #123a59; }
+        .toolbar a { text-decoration: none; color: #214664; background: #f1f6fc; border: 1px solid #cad9ea; border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 700; }
+        .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; box-shadow: var(--shadow); }
+        h2 { margin: 0 0 10px; font-size: 20px; color: #123a59; }
+        .hint { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+        .note { margin: 0 0 10px; border: 1px solid #c6ddf5; background: #f2f8ff; color: #20507a; border-radius: 8px; padding: 8px 10px; font-size: 12px; }
+        .error { margin-bottom: 10px; border: 1px solid #f1b7b7; background: #fff1f1; color: #9f2020; border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        .field { display: flex; flex-direction: column; gap: 4px; }
+        .field.hidden { display: none; }
+        .field.wide { grid-column: 1 / -1; }
+        label { font-size: 12px; color: #35506a; font-weight: 700; }
+        input, select, textarea { border: 1px solid #cad9ea; border-radius: 8px; padding: 8px 10px; font-size: 13px; outline: none; }
+        input:focus, select:focus, textarea:focus { border-color: #5b95cb; box-shadow: 0 0 0 3px rgba(91,149,203,.16); }
+        textarea { min-height: 84px; resize: vertical; }
+        .row { margin-top: 12px; display: flex; gap: 8px; align-items: center; }
+        button { background: linear-gradient(135deg, #0f4c75 0%, #1a6a9b 100%); color: #fff; border: 0; border-radius: 9px; padding: 9px 14px; font-weight: 700; cursor: pointer; }
+        .secondary { background: #f1f6fc; color: #214664; border: 1px solid #cad9ea; text-decoration: none; border-radius: 9px; padding: 8px 12px; font-weight: 700; }
+        @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+    </style>
+    {% include 'shared/theme_overrides.html' %}
+</head>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
+    <div class="container">
+        <div class="toolbar">
+            <div class="title">ActMon - Manual Database Registration</div>
+            <a href="{% url 'databases_overview' %}">Back to Databases</a>
+        </div>
+
+        <div class="panel">
+            <h2>Register Database Connection</h2>
+            <div class="hint">Use this when an agent cannot run on the host. Each database type has its own registration method.</div>
+            <div class="note" id="modeNote">Select database type and registration mode.</div>
+
+            {% if error %}
+            <div class="error">{{ error }}</div>
+            {% endif %}
+
+            <form method="post">
+                {% csrf_token %}
+                <div class="grid">
+                    <div class="field">
+                        <label>Database Type</label>
+                        <select name="db_type" id="dbType">
+                            <option value="Oracle" {% if selected_db_type == 'Oracle' %}selected{% endif %}>Oracle</option>
+                            <option value="OracleADW" {% if selected_db_type == 'OracleADW' %}selected{% endif %}>Oracle ADW</option>
+                            <option value="PostgreSQL" {% if selected_db_type == 'PostgreSQL' %}selected{% endif %}>PostgreSQL</option>
+                            <option value="MySQL" {% if selected_db_type == 'MySQL' %}selected{% endif %}>MySQL</option>
+                            <option value="MongoDB" {% if selected_db_type == 'MongoDB' %}selected{% endif %}>MongoDB</option>
+                            <option value="ClickHouse" {% if selected_db_type == 'ClickHouse' %}selected{% endif %}>ClickHouse</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Registration Mode</label>
+                        <select name="registration_mode" id="regMode"></select>
+                    </div>
+
+                    <div class="field">
+                        <label>Connection Name</label>
+                        <input name="name" required value="{{ form_data.name|default:'' }}" placeholder="Example: Oracle-Prod-1">
+                    </div>
+                    <div class="field">
+                        <label>Username</label>
+                        <input name="username" value="{{ form_data.username|default:'' }}" placeholder="DB username">
+                    </div>
+                    <div class="field">
+                        <label>Password</label>
+                        <input name="password" type="password" value="{{ form_data.password|default:'' }}" placeholder="DB password">
+                    </div>
+
+                    <div class="field hidden mode-uri wide" data-mode="uri">
+                        <label id="uriLabel">Connection URI</label>
+                        <input name="connection_uri" id="connectionUri" value="{{ form_data.connection_uri|default:'' }}" placeholder="">
+                    </div>
+
+                    <div class="field hidden type-oracle mode-ezconnect wide" data-type="Oracle OracleADW" data-mode="ezconnect">
+                        <label>Oracle EZ Connect String</label>
+                        <input name="oracle_connect_string" value="{{ form_data.oracle_connect_string|default:'' }}" placeholder="db-host:1521/ORCLPDB1">
+                    </div>
+                    <div class="field hidden type-oracle mode-tns wide" data-type="Oracle OracleADW" data-mode="tns">
+                        <label>TNS Descriptor</label>
+                        <textarea name="tns_descriptor" placeholder="(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=...)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=...)))">{{ form_data.tns_descriptor|default:'' }}</textarea>
+                    </div>
+
+                    <div class="field hidden mode-standard mode-ezconnect type-all" data-mode="standard ezconnect" data-type="Oracle OracleADW PostgreSQL MySQL MongoDB ClickHouse">
+                        <label>Host</label>
+                        <input name="host" value="{{ form_data.host|default:'' }}" placeholder="db-host.company.local">
+                    </div>
+                    <div class="field hidden mode-standard mode-ezconnect type-all" data-mode="standard ezconnect" data-type="Oracle OracleADW PostgreSQL MySQL MongoDB ClickHouse">
+                        <label>Port</label>
+                        <input name="port" value="{{ form_data.port|default:'' }}" placeholder="Default by DB type">
+                    </div>
+
+                    <div class="field hidden type-oracle mode-standard" data-type="Oracle OracleADW" data-mode="standard">
+                        <label>Service Name</label>
+                        <input name="service_name" value="{{ form_data.service_name|default:'' }}" placeholder="ORCLPDB1">
+                    </div>
+                    <div class="field hidden type-oracle mode-standard mode-ezconnect" data-type="Oracle OracleADW" data-mode="standard ezconnect">
+                        <label>SID (Optional)</label>
+                        <input name="sid" value="{{ form_data.sid|default:'' }}" placeholder="ORCL">
+                    </div>
+
+                    <div class="field hidden type-postgres type-mysql type-mongo type-clickhouse mode-standard mode-uri" data-type="PostgreSQL MySQL MongoDB ClickHouse" data-mode="standard uri">
+                        <label>Database Name</label>
+                        <input name="database" value="{{ form_data.database|default:'' }}" placeholder="Database/schema name">
+                    </div>
+                    <div class="field hidden type-postgres mode-standard mode-uri" data-type="PostgreSQL" data-mode="standard uri">
+                        <label>SSL Mode</label>
+                        <select name="sslmode">
+                            <option value="" {% if not form_data.sslmode %}selected{% endif %}>(default)</option>
+                            <option value="disable" {% if form_data.sslmode == 'disable' %}selected{% endif %}>disable</option>
+                            <option value="prefer" {% if form_data.sslmode == 'prefer' %}selected{% endif %}>prefer</option>
+                            <option value="require" {% if form_data.sslmode == 'require' %}selected{% endif %}>require</option>
+                            <option value="verify-ca" {% if form_data.sslmode == 'verify-ca' %}selected{% endif %}>verify-ca</option>
+                            <option value="verify-full" {% if form_data.sslmode == 'verify-full' %}selected{% endif %}>verify-full</option>
+                        </select>
+                    </div>
+
+                    <div class="field hidden type-mongo mode-standard mode-uri" data-type="MongoDB" data-mode="standard uri">
+                        <label>Mongo Protocol</label>
+                        <select name="mongo_protocol">
+                            <option value="mongodb://" {% if form_data.mongo_protocol == 'mongodb://' or not form_data.mongo_protocol %}selected{% endif %}>mongodb://</option>
+                            <option value="mongodb+srv://" {% if form_data.mongo_protocol == 'mongodb+srv://' %}selected{% endif %}>mongodb+srv://</option>
+                        </select>
+                    </div>
+                    <div class="field hidden type-mongo mode-standard mode-uri" data-type="MongoDB" data-mode="standard uri">
+                        <label>Auth Source</label>
+                        <input name="auth_source" value="{{ form_data.auth_source|default:'' }}" placeholder="admin">
+                    </div>
+
+                    <div class="field hidden type-clickhouse mode-standard mode-uri" data-type="ClickHouse" data-mode="standard uri">
+                        <label>ClickHouse Protocol</label>
+                        <select name="clickhouse_protocol">
+                            <option value="native" {% if form_data.clickhouse_protocol == 'native' or not form_data.clickhouse_protocol %}selected{% endif %}>native</option>
+                            <option value="http" {% if form_data.clickhouse_protocol == 'http' %}selected{% endif %}>http</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="row">
+                    <button type="submit">Register Database</button>
+                    <a class="secondary" href="{% url 'databases_overview' %}">Cancel</a>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        (function () {
+            var typeEl = document.getElementById("dbType");
+            var modeEl = document.getElementById("regMode");
+            var modeNote = document.getElementById("modeNote");
+            var uriLabel = document.getElementById("uriLabel");
+            var uriInput = document.getElementById("connectionUri");
+
+            var modeConfig = {
+                "Oracle": [
+                    { value: "standard", label: "Host + Service/SID", note: "Oracle standard registration with host, port and service name/SID." },
+                    { value: "tns", label: "TNS Descriptor", note: "Paste full TNS descriptor. Host/port/service are extracted from it." },
+                    { value: "ezconnect", label: "EZ Connect", note: "Use EZ Connect string like host:1521/SERVICE." }
+                ],
+                "OracleADW": [
+                    { value: "standard", label: "Host + Service/SID", note: "Oracle ADW registration with host, port and service name/SID." },
+                    { value: "tns", label: "TNS Descriptor", note: "Paste full TNS descriptor. Host/port/service are extracted from it." },
+                    { value: "ezconnect", label: "EZ Connect", note: "Use EZ Connect string like host:1521/SERVICE." }
+                ],
+                "PostgreSQL": [
+                    { value: "standard", label: "Host + Database", note: "Standard PostgreSQL host/port/database registration." },
+                    { value: "uri", label: "Connection URI", note: "Use URI like postgresql://user:pass@host:5432/db?sslmode=require." }
+                ],
+                "MySQL": [
+                    { value: "standard", label: "Host + Database", note: "Standard MySQL host/port/database registration." },
+                    { value: "uri", label: "Connection URI", note: "Use URI like mysql://user:pass@host:3306/db." }
+                ],
+                "MongoDB": [
+                    { value: "standard", label: "Host + Auth Source", note: "Standard MongoDB registration with host, protocol, auth source." },
+                    { value: "uri", label: "Connection URI", note: "Use URI like mongodb://user:pass@host:27017/db?authSource=admin." }
+                ],
+                "ClickHouse": [
+                    { value: "standard", label: "Host + Protocol", note: "Standard ClickHouse registration with native/http protocol." },
+                    { value: "uri", label: "Connection URI", note: "Use URI like clickhouse://user:pass@host:9000/default or http://host:8123/default." }
+                ]
+            };
+
+            var uriExamples = {
+                "PostgreSQL": "postgresql://user:pass@host:5432/postgres?sslmode=require",
+                "MySQL": "mysql://user:pass@host:3306/mydb",
+                "MongoDB": "mongodb://user:pass@host:27017/mydb?authSource=admin",
+                "ClickHouse": "clickhouse://user:pass@host:9000/default"
+            };
+
+            function fillModeOptions() {
+                var dbType = typeEl.value;
+                var modes = modeConfig[dbType] || [{ value: "standard", label: "Standard", note: "" }];
+                var current = "{{ selected_registration_mode|default:'standard' }}";
+                modeEl.innerHTML = "";
+                for (var i = 0; i < modes.length; i++) {
+                    var opt = document.createElement("option");
+                    opt.value = modes[i].value;
+                    opt.textContent = modes[i].label;
+                    if ((current && current === modes[i].value) || (!current && i === 0)) {
+                        opt.selected = true;
+                    }
+                    modeEl.appendChild(opt);
+                }
+                if (!modeEl.value && modes.length > 0) {
+                    modeEl.value = modes[0].value;
+                }
+            }
+
+            function matches(field, dbType, mode) {
+                var typeSpec = (field.getAttribute("data-type") || "").trim();
+                var modeSpec = (field.getAttribute("data-mode") || "").trim();
+                var typeOk = !typeSpec || typeSpec.split(/\s+/).indexOf(dbType) >= 0;
+                var modeOk = !modeSpec || modeSpec.split(/\s+/).indexOf(mode) >= 0;
+                return typeOk && modeOk;
+            }
+
+            function syncFields() {
+                var dbType = typeEl.value;
+                var mode = modeEl.value;
+                var allFields = document.querySelectorAll(".field[data-type], .field[data-mode]");
+                allFields.forEach(function (field) {
+                    var show = matches(field, dbType, mode);
+                    field.classList.toggle("hidden", !show);
+                    field.querySelectorAll("input,select,textarea").forEach(function (el) { el.disabled = !show; });
+                });
+                var modes = modeConfig[dbType] || [];
+                var modeMeta = modes.find(function (m) { return m.value === mode; });
+                modeNote.textContent = modeMeta ? modeMeta.note : "Fill required fields.";
+
+                if (mode === "uri") {
+                    uriLabel.textContent = dbType + " Connection URI";
+                    uriInput.placeholder = uriExamples[dbType] || "Connection URI";
+                }
+            }
+
+            typeEl.addEventListener("change", function () {
+                fillModeOptions();
+                syncFields();
+            });
+            modeEl.addEventListener("change", syncFields);
+
+            fillModeOptions();
+            syncFields();
+        })();
+    </script>
+</body>
+</html>

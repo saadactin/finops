@@ -29,8 +29,10 @@
         a { color:#1d4ed8; text-decoration:none; font-weight:700; }
         a:hover { text-decoration:underline; }
     </style>
+    {% include 'shared/theme_overrides.html' %}
 </head>
-<body>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
     <div class="header">
         <div>
             <h1>ActMon SQL Server Dashboard</h1>
@@ -106,3 +108,6 @@
     </div>
 </body>
 </html>
+
+
+

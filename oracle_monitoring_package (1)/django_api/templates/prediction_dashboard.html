@@ -164,8 +164,10 @@ canvas{
     max-height:400px;
 }
 </style>
+    {% include 'shared/theme_overrides.html' %}
 </head>
-<body>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
 
 <div class="header">
     <h1>🔮 ML Performance Forecast</h1>
@@ -362,3 +364,6 @@ function runPrediction(){
 
 </body>
 </html>
+
+
+

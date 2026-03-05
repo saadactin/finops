@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Registered Databases</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root {
+            --bg: #eef3f9;
+            --panel: #ffffff;
+            --ink: #10243a;
+            --muted: #5f7388;
+            --brand: #0f4c75;
+            --line: #d9e3ef;
+            --shadow: 0 8px 24px rgba(15, 76, 117, 0.08);
+        }
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, sans-serif; background: radial-gradient(circle at top right, #dce9f8 0%, var(--bg) 35%, #eef3f9 100%); color: var(--ink); }
+        .header { background: linear-gradient(135deg, #0f4c75 0%, #1a6a9b 100%); color: #fff; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255,255,255,.2); }
+        .actions { display: flex; gap: 8px; }
+        .container { max-width: 1480px; margin: 12px auto; padding: 0 10px 16px; }
+        .page-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 8px; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; box-shadow: var(--shadow); }
+        .page-title { font-size: 14px; font-weight: 800; color: #123a59; }
+        .tool-links { display: flex; gap: 8px; }
+        .tool-links a { text-decoration: none; font-weight: 700; font-size: 12px; border-radius: 8px; padding: 6px 10px; }
+        .tool-links .primary { background: linear-gradient(135deg, #0f4c75 0%, #1a6a9b 100%); color: #fff; border: 1px solid #0f4c75; }
+        .tool-links .secondary { color: #214664; background: #f1f6fc; border: 1px solid #cad9ea; }
+        .notice { margin: 0 0 8px; border: 1px solid #b7e3bf; background: #effcf1; color: #1f6f2a; border-radius: 8px; padding: 8px 10px; font-size: 12px; font-weight: 700; }
+        .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 8px; margin-bottom: 8px; }
+        .card { background: linear-gradient(180deg, #fff 0%, #f9fbff 100%); border: 1px solid var(--line); border-radius: 12px; padding: 10px; box-shadow: var(--shadow); }
+        .k { font-size: 10px; text-transform: uppercase; color: var(--muted); font-weight: 800; letter-spacing: .4px; }
+        .v { margin-top: 3px; font-size: 21px; color: var(--brand); font-weight: 800; line-height: 1.1; }
+        .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px; box-shadow: var(--shadow); }
+        .grid2 { display: grid; grid-template-columns: 1.1fr .9fr; gap: 8px; margin-bottom: 8px; }
+        .chart { height: 225px; }
+        .table-wrap { overflow: auto; border-radius: 10px; border: 1px solid #e5edf6; }
+        table { width: 100%; border-collapse: collapse; min-width: 880px; background: #fff; }
+        th, td { padding: 8px 10px; border-bottom: 1px solid #e8eef5; text-align: left; font-size: 12px; white-space: nowrap; }
+        th { background: #f3f7fc; color: #3d566f; text-transform: uppercase; font-size: 10px; letter-spacing: .42px; position: sticky; top: 0; z-index: 1; }
+        tbody tr:hover { background: #f7fbff; }
+        .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 800; background: #dbeafe; color: #1e3a8a; }
+        .ok { color: #0f7a44; font-weight: 700; }
+        .bad { color: #b42318; font-weight: 700; }
+        .warn { color: #9a6700; font-weight: 700; }
+        .link { color: var(--brand); text-decoration: none; font-weight: 700; }
+        .link:hover { text-decoration: underline; }
+        .subhead { margin: 0 0 8px; font-size: 14px; color: #1f3d57; }
+        @media (max-width: 1180px) {
+            .grid2 { grid-template-columns: 1fr; }
+            .chart { height: 210px; }
+        }
+    </style>
+    {% include 'shared/theme_overrides.html' %}
+</head>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
+    <div class="container">
+        <div class="page-toolbar">
+            <div class="page-title">ActMon - Registered Database Instances</div>
+            <div class="tool-links">
+                <a class="primary" href="{% url 'database_register' %}">Register Database</a>
+                <a class="secondary" href="{% url 'dashboard' %}">Back Dashboard</a>
+            </div>
+        </div>
+        {% if registered %}
+        <div class="notice">Database connection registered successfully.</div>
+        {% endif %}
+        <div class="cards">
+            <div class="card"><div class="k">Total Registered</div><div class="v">{{ total_count }}</div></div>
+            <div class="card"><div class="k">Up Databases</div><div class="v"><a class="link" href="?status=online{% if selected_backup %}&backup={{ selected_backup }}{% endif %}">{{ online_count }}</a></div></div>
+            <div class="card"><div class="k">Down Databases</div><div class="v"><a class="link" href="?status=offline{% if selected_backup %}&backup={{ selected_backup }}{% endif %}">{{ offline_count }}</a></div></div>
+            <div class="card"><div class="k">Without Backups</div><div class="v"><a class="link" href="?backup=missing{% if selected_status %}&status={{ selected_status }}{% endif %}">{{ without_backup_count }}</a></div></div>
+            {% for c in counts %}
+            <div class="card"><div class="k">{{ c.db_type }}</div><div class="v">{{ c.count }}</div></div>
+            {% endfor %}
+        </div>
+
+        <div class="grid2">
+            <div class="panel">
+                <h3 class="subhead">Database Types Distribution</h3>
+                <div class="chart"><canvas id="dbTypePie"></canvas></div>
+            </div>
+            <div class="panel">
+                <h3 class="subhead">Top CPU Consuming Databases</h3>
+                <div class="chart" style="height:190px; margin-bottom:6px;"><canvas id="dbCpuBar"></canvas></div>
+                <div class="table-wrap">
+                <table>
+                    <thead><tr><th>Database</th><th>CPU %</th></tr></thead>
+                    <tbody>
+                        {% for row in top_cpu_rows %}
+                        <tr><td><a class="link" href="{{ row.open_url }}">{{ row.name }}</a></td><td>{{ row.db_cpu|floatformat:2 }}</td></tr>
+                        {% empty %}
+                        <tr><td colspan="2">No CPU data.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+                </div>
+            </div>
+        </div>
+
+        <div class="panel" style="margin-bottom:8px;">
+            <h3 class="subhead">Top Memory Consuming Databases</h3>
+            <div class="chart" style="height:190px; margin-bottom:6px;"><canvas id="dbMemoryBar"></canvas></div>
+            <div class="table-wrap">
+            <table>
+                <thead><tr><th>Database</th><th>Memory %</th></tr></thead>
+                <tbody>
+                    {% for row in top_memory_rows %}
+                    <tr><td><a class="link" href="{{ row.open_url }}">{{ row.name }}</a></td><td>{{ row.memory|floatformat:2 }}</td></tr>
+                    {% empty %}
+                    <tr><td colspan="2">No memory data.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            </div>
+        </div>
+
+        <div class="panel">
+            <h3 class="subhead">Registered Databases</h3>
+            <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Database Type</th>
+                        <th>Name</th>
+                        <th>Host</th>
+                        <th>Target</th>
+                        <th>Status</th>
+                        <th>Uptime</th>
+                        <th>DB CPU %</th>
+                        <th>Memory %</th>
+                        <th>Backup</th>
+                        <th>Source</th>
+                        <th>Open</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}
+                    <tr>
+                        <td><span class="pill">{{ row.db_type }}</span></td>
+                        <td>{{ row.name }}</td>
+                        <td>{{ row.host }}</td>
+                        <td>{{ row.target }}</td>
+                        <td>{% if row.status == 'Online' %}<span class="ok">Online</span>{% elif row.status == 'Offline' %}<span class="bad">Offline</span>{% else %}{{ row.status }}{% endif %}</td>
+                        <td>{{ row.uptime }}</td>
+                        <td>{{ row.db_cpu|default:0|floatformat:2 }}</td>
+                        <td>{{ row.memory|default:0|floatformat:2 }}</td>
+                        <td>{% if row.backup_status == 'Available' %}<span class="ok">Available</span>{% elif row.backup_status == 'Missing' %}<span class="bad">Missing</span>{% elif row.backup_status == 'Unknown' %}<span class="warn">Unknown</span>{% else %}-{% endif %}</td>
+                        <td>{{ row.source }}</td>
+                        <td><a class="link" href="{{ row.open_url }}">Open</a></td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="11">No registered database instances found.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            </div>
+        </div>
+    </div>
+    <script>
+        (function () {
+            var d = {{ db_charts|safe }};
+            Chart.defaults.animation = {
+                duration: 900,
+                easing: "easeOutQuart"
+            };
+            Chart.defaults.plugins.legend.labels.usePointStyle = true;
+            Chart.defaults.plugins.legend.labels.boxWidth = 8;
+
+            function makeGradient(ctx, colorA, colorB) {
+                var g = ctx.createLinearGradient(0, 0, 0, 220);
+                g.addColorStop(0, colorA);
+                g.addColorStop(1, colorB);
+                return g;
+            }
+
+            var pie = document.getElementById("dbTypePie");
+            if (pie) {
+                var pieCtx = pie.getContext("2d");
+                new Chart(pie, {
+                    type: "doughnut",
+                    data: {
+                        labels: (d.db_types && d.db_types.labels) || [],
+                        datasets: [{
+                            data: (d.db_types && d.db_types.values) || [],
+                            backgroundColor: ["#1d4ed8", "#0ea5e9", "#16a34a", "#f59e0b", "#7c3aed", "#dc2626", "#0f766e", "#334155"],
+                            borderColor: "#ffffff",
+                            borderWidth: 2,
+                            hoverOffset: 8
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        cutout: "58%",
+                        layout: { padding: 6 },
+                        plugins: {
+                            legend: { position: "right" },
+                            tooltip: {
+                                callbacks: {
+                                    label: function (ctx) {
+                                        var total = (ctx.dataset.data || []).reduce(function (a, b) { return a + Number(b || 0); }, 0);
+                                        var val = Number(ctx.raw || 0);
+                                        var pct = total ? ((val * 100) / total).toFixed(1) : "0.0";
+                                        return ctx.label + ": " + val + " (" + pct + "%)";
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            var cpuBar = document.getElementById("dbCpuBar");
+            if (cpuBar) {
+                var cpuCtx = cpuBar.getContext("2d");
+                new Chart(cpuBar, {
+                    type: "bar",
+                    data: {
+                        labels: (d.top_cpu && d.top_cpu.labels) || [],
+                        datasets: [{
+                            label: "CPU %",
+                            data: (d.top_cpu && d.top_cpu.values) || [],
+                            backgroundColor: makeGradient(cpuCtx, "rgba(29, 78, 216, 0.95)", "rgba(29, 78, 216, 0.45)"),
+                            borderRadius: 7,
+                            barThickness: 14
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: { legend: { display: false } },
+                        scales: {
+                            x: { grid: { display: false } },
+                            y: { beginAtZero: true, grid: { color: "rgba(148, 163, 184, 0.2)" } }
+                        }
+                    }
+                });
+            }
+            var memBar = document.getElementById("dbMemoryBar");
+            if (memBar) {
+                var memCtx = memBar.getContext("2d");
+                new Chart(memBar, {
+                    type: "bar",
+                    data: {
+                        labels: (d.top_memory && d.top_memory.labels) || [],
+                        datasets: [{
+                            label: "Memory %",
+                            data: (d.top_memory && d.top_memory.values) || [],
+                            backgroundColor: makeGradient(memCtx, "rgba(8, 145, 178, 0.95)", "rgba(8, 145, 178, 0.45)"),
+                            borderRadius: 7,
+                            barThickness: 14
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: { legend: { display: false } },
+                        scales: {
+                            x: { grid: { display: false } },
+                            y: { beginAtZero: true, grid: { color: "rgba(148, 163, 184, 0.2)" } }
+                        }
+                    }
+                });
+            }
+        })();
+    </script>
+</body>
+</html>

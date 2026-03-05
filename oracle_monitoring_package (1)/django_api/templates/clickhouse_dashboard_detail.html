@@ -64,9 +64,11 @@
         .data-table-container.scrollable { max-height: 280px; overflow-y: auto; }
     </style>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    {% include 'shared/theme_overrides.html' %}
 </head>
 
-<body>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
     <div class="header">
         <div>
             <h1 style="margin:0; font-size:20px;">ActMon - ClickHouse Connect</h1>
@@ -302,3 +304,6 @@
 </body>
 
 </html>
+
+
+

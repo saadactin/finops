@@ -39,8 +39,10 @@
             .card { border-color: #d1d5db; box-shadow: none; }
         }
     </style>
+    {% include 'shared/theme_overrides.html' %}
 </head>
-<body>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
     <div class="header">
         <h1>ActMon Root Cause Analysis Report - {{ agent_name }}</h1>
         <div class="meta">
@@ -538,3 +540,6 @@
     </script>
 </body>
 </html>
+
+
+

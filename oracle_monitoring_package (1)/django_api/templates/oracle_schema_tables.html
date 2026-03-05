@@ -48,9 +48,11 @@
         .numeric { text-align: right; font-family: 'JetBrains Mono', monospace; }
         th.numeric-header { text-align: right; }
     </style>
+    {% include 'shared/theme_overrides.html' %}
 </head>
 
-<body>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
     <div class="header">
         <div>
             <h1>ActMon - Oracle Connect</h1>
@@ -106,4 +108,7 @@
 </body>
 
 </html>
+
+
+
 

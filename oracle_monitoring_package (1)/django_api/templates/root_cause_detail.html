@@ -20,8 +20,10 @@
         .links a:hover { text-decoration: underline; }
         .muted { color: #666; font-size: 13px; }
     </style>
+    {% include 'shared/theme_overrides.html' %}
 </head>
-<body>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
     <div class="header">
         <h1>{{ title }}</h1>
         <p>
@@ -171,3 +173,6 @@
     </script>
 </body>
 </html>
+
+
+

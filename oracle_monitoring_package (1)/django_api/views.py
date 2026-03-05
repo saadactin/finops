@@ -15,6 +15,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.conf import settings
 from django.core.mail import send_mail
+from django.core.cache import cache
 from .auth_utils import (
     role_required,
     user_has_permission,
@@ -38,6 +39,7 @@ from .models import (
 )
 from datetime import datetime, date, time as dt_time, timedelta, timezone as dt_timezone
 from collections import defaultdict
+from urllib.parse import quote
 from io import BytesIO
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
@@ -211,6 +213,303 @@ def _external_agent_monitoring_critical_count():
             critical_count += 1
 
     return int(critical_count)
+
+
+def _external_agent_monitoring_status_summary():
+    api_base_url = str(
+        getattr(settings, "ACTINSIGHTS_API_BASE_URL", "")
+        or os.getenv("ACTINSIGHTS_API_BASE_URL", "https://assetapi.actinsights.in:8443")
+    ).rstrip("/")
+    username = str(
+        getattr(settings, "ACTINSIGHTS_API_USERNAME", "")
+        or os.getenv("ACTINSIGHTS_API_USERNAME", "")
+    ).strip()
+    password = str(
+        getattr(settings, "ACTINSIGHTS_API_PASSWORD", "")
+        or os.getenv("ACTINSIGHTS_API_PASSWORD", "")
+    ).strip()
+    timeout_sec = max(
+        int(
+            getattr(settings, "ACTINSIGHTS_API_TIMEOUT_SEC", 0)
+            or os.getenv("ACTINSIGHTS_API_TIMEOUT_SEC", "20")
+        ),
+        5,
+    )
+    verify_ssl_setting = (
+        getattr(settings, "ACTINSIGHTS_API_VERIFY_SSL", None)
+        if getattr(settings, "ACTINSIGHTS_API_VERIFY_SSL", None) is not None
+        else os.getenv("ACTINSIGHTS_API_VERIFY_SSL", "1")
+    )
+    ca_bundle_path = str(
+        getattr(settings, "ACTINSIGHTS_API_CA_BUNDLE", "")
+        or os.getenv("ACTINSIGHTS_API_CA_BUNDLE", "")
+    ).strip()
+    if isinstance(verify_ssl_setting, bool):
+        verify_ssl = verify_ssl_setting
+    else:
+        verify_ssl = str(verify_ssl_setting).strip().lower() in {"1", "true", "yes", "on"}
+    verify_arg = ca_bundle_path if ca_bundle_path else verify_ssl
+
+    if not (api_base_url and username and password):
+        return None
+
+    try:
+        import requests
+    except Exception:
+        return None
+
+    if verify_arg is False:
+        try:
+            import urllib3
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        except Exception:
+            pass
+
+    try:
+        login_resp = requests.post(
+            f"{api_base_url}/api/auth/login",
+            data={"username": username, "password": password},
+            timeout=min(timeout_sec, 8),
+            verify=verify_arg,
+        )
+        if login_resp.status_code >= 400:
+            return None
+        login_json = login_resp.json() if login_resp.content else {}
+        token = str(login_json.get("access_token") or "").strip() if isinstance(login_json, dict) else ""
+        if not token:
+            return None
+        live_resp = requests.get(
+            f"{api_base_url}/api/metrics/agents/live",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=min(timeout_sec, 8),
+            verify=verify_arg,
+        )
+        if live_resp.status_code >= 400:
+            return None
+        payload = live_resp.json()
+    except Exception:
+        return None
+
+    if not isinstance(payload, list):
+        return None
+
+    from urllib.parse import quote
+
+    def _to_float(value, default=0.0):
+        try:
+            return float(value)
+        except Exception:
+            return float(default)
+
+    total = 0
+    online = 0
+    offline = 0
+    status_map = {}
+    rows = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        total += 1
+        st = str(item.get("status", "") or "").strip().lower()
+        host_name = str(item.get("hostname") or item.get("agent_name") or "-").strip() or "-"
+        host_key = host_name.lower()
+        if host_key:
+            status_map[host_key] = st
+        if st == "online":
+            online += 1
+        elif st == "offline":
+            offline += 1
+        rows.append(
+            {
+                "agent_name": host_name,
+                "status": "Online" if st == "online" else "Offline" if st == "offline" else "Unknown",
+                "is_online": (st == "online"),
+                "host_cpu": _to_float(item.get("cpu_usage"), 0.0),
+                "host_memory": _to_float(item.get("memory_percent"), 0.0),
+                "action_url": f"/monitor/agent-monitoring/{quote(host_name, safe='')}/",
+            }
+        )
+
+    rows.sort(key=lambda r: (0 if not r["is_online"] else 1, r["agent_name"].lower()))
+    return {
+        "total": int(total),
+        "online": int(online),
+        "offline": int(offline),
+        "status_map": status_map,
+        "rows": rows,
+    }
+
+
+def _external_agent_hardening_failed_summary(host_rows):
+    api_base_url = str(
+        getattr(settings, "ACTINSIGHTS_API_BASE_URL", "")
+        or os.getenv("ACTINSIGHTS_API_BASE_URL", "https://assetapi.actinsights.in:8443")
+    ).rstrip("/")
+    username = str(
+        getattr(settings, "ACTINSIGHTS_API_USERNAME", "")
+        or os.getenv("ACTINSIGHTS_API_USERNAME", "")
+    ).strip()
+    password = str(
+        getattr(settings, "ACTINSIGHTS_API_PASSWORD", "")
+        or os.getenv("ACTINSIGHTS_API_PASSWORD", "")
+    ).strip()
+    timeout_sec = max(
+        int(
+            getattr(settings, "ACTINSIGHTS_API_TIMEOUT_SEC", 0)
+            or os.getenv("ACTINSIGHTS_API_TIMEOUT_SEC", "20")
+        ),
+        5,
+    )
+    verify_ssl_setting = (
+        getattr(settings, "ACTINSIGHTS_API_VERIFY_SSL", None)
+        if getattr(settings, "ACTINSIGHTS_API_VERIFY_SSL", None) is not None
+        else os.getenv("ACTINSIGHTS_API_VERIFY_SSL", "1")
+    )
+    ca_bundle_path = str(
+        getattr(settings, "ACTINSIGHTS_API_CA_BUNDLE", "")
+        or os.getenv("ACTINSIGHTS_API_CA_BUNDLE", "")
+    ).strip()
+    if isinstance(verify_ssl_setting, bool):
+        verify_ssl = verify_ssl_setting
+    else:
+        verify_ssl = str(verify_ssl_setting).strip().lower() in {"1", "true", "yes", "on"}
+    verify_arg = ca_bundle_path if ca_bundle_path else verify_ssl
+
+    if not (api_base_url and username and password):
+        return None
+
+    try:
+        import requests
+    except Exception:
+        return None
+
+    if verify_arg is False:
+        try:
+            import urllib3
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        except Exception:
+            pass
+
+    try:
+        login_resp = requests.post(
+            f"{api_base_url}/api/auth/login",
+            data={"username": username, "password": password},
+            timeout=min(timeout_sec, 8),
+            verify=verify_arg,
+        )
+        if login_resp.status_code >= 400:
+            return None
+        login_json = login_resp.json() if login_resp.content else {}
+        token = str(login_json.get("access_token") or "").strip() if isinstance(login_json, dict) else ""
+        if not token:
+            return None
+    except Exception:
+        return None
+
+    headers = {"Authorization": f"Bearer {token}"}
+    rows = []
+    for host_row in (host_rows or []):
+        host = str(host_row.get("agent_name") or "").strip()
+        if not host:
+            continue
+        detail_url = f"{api_base_url}/api/agents/{quote(host, safe='')}"
+        try:
+            detail_resp = requests.get(
+                detail_url,
+                headers=headers,
+                timeout=min(timeout_sec, 8),
+                verify=verify_arg,
+            )
+            if detail_resp.status_code >= 400:
+                continue
+            detail_payload = detail_resp.json()
+        except Exception:
+            continue
+        if not isinstance(detail_payload, dict):
+            continue
+
+        hardening_checks = detail_payload.get("hardening_checks")
+        if not isinstance(hardening_checks, dict):
+            hardening_checks = {}
+
+        failed_checks = []
+        for key, value in hardening_checks.items():
+            if isinstance(value, dict):
+                status_value = str(value.get("status", "")).strip().upper()
+                if status_value == "FAIL":
+                    failed_checks.append(str(key))
+                continue
+            if str(value).strip().upper() == "FAIL":
+                failed_checks.append(str(key))
+
+        rows.append(
+            {
+                "agent_name": host,
+                "status": str(host_row.get("status") or "Unknown"),
+                "failed_hardening_checks": len(failed_checks),
+                "failed_checks": failed_checks[:8],
+                "action_url": str(host_row.get("action_url") or "#"),
+            }
+        )
+
+    rows.sort(
+        key=lambda r: (
+            -int(r.get("failed_hardening_checks") or 0),
+            0 if str(r.get("status") or "").strip().lower() == "offline" else 1,
+            str(r.get("agent_name") or "").lower(),
+        )
+    )
+    return rows
+
+
+def _get_live_inr_rates(currency_codes):
+    default_usd_inr = float(os.getenv("ACTMON_DASHBOARD_INR_PER_USD", "83"))
+    default_eur_inr = float(os.getenv("ACTMON_DASHBOARD_INR_PER_EUR", "90"))
+    default_gbp_inr = float(os.getenv("ACTMON_DASHBOARD_INR_PER_GBP", "105"))
+    fallback_rates = {
+        "INR": 1.0,
+        "USD": default_usd_inr,
+        "EUR": default_eur_inr,
+        "GBP": default_gbp_inr,
+    }
+    normalized = {str(c or "").strip().upper() for c in (currency_codes or []) if str(c or "").strip()}
+    if not normalized:
+        return {"rates": fallback_rates, "source": "fallback"}
+
+    cache_key = "dashboard_fx_inr_rates_v1"
+    cached = cache.get(cache_key) or {}
+    cached_rates = cached.get("rates") if isinstance(cached, dict) else None
+    if isinstance(cached_rates, dict) and all(str(c).upper() in cached_rates for c in normalized):
+        return {"rates": cached_rates, "source": "live-cache"}
+
+    rates = dict(fallback_rates)
+    try:
+        import requests
+        for code in sorted(normalized):
+            if code == "INR":
+                rates["INR"] = 1.0
+                continue
+            resp = requests.get(
+                "https://api.frankfurter.app/latest",
+                params={"from": code, "to": "INR"},
+                timeout=5,
+            )
+            if resp.status_code >= 400:
+                continue
+            payload = resp.json() if resp.content else {}
+            if not isinstance(payload, dict):
+                continue
+            parsed_rates = payload.get("rates")
+            if not isinstance(parsed_rates, dict):
+                continue
+            inr_rate = parsed_rates.get("INR")
+            if inr_rate is None:
+                continue
+            rates[code] = float(inr_rate)
+        cache.set(cache_key, {"rates": rates}, timeout=900)
+        return {"rates": rates, "source": "live"}
+    except Exception:
+        return {"rates": rates, "source": "fallback"}
 
 
 @api_view(['POST'])
@@ -1531,6 +1830,8 @@ def _oracle_auto_discover(account, tenancy_obj=None):
 @login_required(login_url='login')
 @role_required(["Admin", "Operator", "Viewer"])
 def dashboard(request):
+    from .models import MongoConnection, PostgresConnection, ClickhouseConnection, MySQLConnection, OracleConnection
+    import urllib.parse
     accessible_names = _accessible_agent_names_for_user(request.user)
     current_role = get_user_role(request.user)
     user_display_name = get_user_display_name(request.user)
@@ -1560,7 +1861,9 @@ def dashboard(request):
     status_filter = request.GET.get('status', '').strip().lower()
     instance_type_filter = request.GET.get('instance_type', '').strip()
 
-    agents_qs = Agent.objects.filter(infra_monitoring_enabled=True, agent_name__in=accessible_names).order_by('agent_name')
+    # Dashboard host metrics should reflect all accessible registered agents.
+    # infra_monitoring_enabled is used for infra workflows, not host inventory visibility.
+    agents_qs = Agent.objects.filter(agent_name__in=accessible_names).order_by('agent_name')
     if env_filter:
         agents_qs = agents_qs.filter(environment=env_filter)
     if os_filter:
@@ -1573,30 +1876,53 @@ def dashboard(request):
         agent_name__in=agent_name_scope,
     ).order_by('-timestamp')
     
-    # Latest metric per agent in this time range
+    # Latest metric per agent in selected time range
     latest_by_agent = {}
     for metric in metrics:
         if metric.agent_name not in latest_by_agent:
             latest_by_agent[metric.agent_name] = metric
 
+    # Fallback: if no metric is present in the selected time window for an agent,
+    # use the latest available metric so dashboard top CPU/memory is not misleadingly zero.
+    missing_metric_agents = [name for name in agent_name_scope if name not in latest_by_agent]
+    if missing_metric_agents:
+        fallback_qs = AgentMetric.objects.filter(agent_name__in=missing_metric_agents).order_by("agent_name", "-timestamp")
+        for metric in fallback_qs:
+            if metric.agent_name not in latest_by_agent:
+                latest_by_agent[metric.agent_name] = metric
+
     now = timezone.now()
+    # Dashboard status window for online/offline host counts.
+    # Default is 120 seconds so stopped agents flip offline quickly.
+    try:
+        online_window_sec = int(
+            getattr(settings, "DASHBOARD_ONLINE_WINDOW_SEC", 0)
+            or os.getenv("DASHBOARD_ONLINE_WINDOW_SEC", "120")
+        )
+    except Exception:
+        online_window_sec = 120
     agent_overview = []
     online_count = 0
     offline_count = 0
     for agent in agents_qs:
         hb = agent.last_heartbeat
+        latest = latest_by_agent.get(agent.agent_name)
+        metric_ts = getattr(latest, "timestamp", None)
+        freshness_ts = hb
+        if metric_ts and (not freshness_ts or metric_ts > freshness_ts):
+            freshness_ts = metric_ts
         status = "Offline"
         is_online = False
         offline_since = None
         offline_duration = "00:00:00"
         last_seen_uptime = int(agent.last_seen_uptime or 0)
-        if hb:
-            delta = (now - hb).total_seconds()
-            if delta <= 120:
+        if freshness_ts:
+            delta = (now - freshness_ts).total_seconds()
+            if delta <= max(online_window_sec, 60):
                 status = "Online"
                 is_online = True
             else:
-                offline_since = hb
+                offline_since = freshness_ts
                 offline_duration = format_seconds(delta)
 
         if status_filter and status_filter != status.lower():
@@ -1607,7 +1933,13 @@ def dashboard(request):
         else:
             offline_count += 1
 
-        latest = latest_by_agent.get(agent.agent_name)
+        if not latest:
+            latest_system = SystemMetric.objects.filter(agent=agent).order_by("-timestamp").first()
+            host_cpu_val = float(getattr(latest_system, "cpu_percent", 0) or 0)
+            host_mem_val = float(getattr(latest_system, "memory_percent", 0) or 0)
+        else:
+            host_cpu_val = float(getattr(latest, "host_cpu", 0) or 0)
+            host_mem_val = float(getattr(latest, "host_memory", 0) or 0)
         latest_instance = InstanceMetric.objects.filter(agent=agent).order_by('-timestamp').first()
         if instance_type_filter and latest_instance and latest_instance.instance_type != instance_type_filter:
             continue
@@ -1629,10 +1961,11 @@ def dashboard(request):
             "offline_duration": offline_duration,
             "current_uptime": format_seconds(last_seen_uptime),
             "db_cpu": latest.db_cpu if latest else 0,
-            "host_cpu": latest.host_cpu if latest else 0,
-            "host_memory": latest.host_memory if latest else 0,
+            "host_cpu": host_cpu_val,
+            "host_memory": host_mem_val,
             "active_sessions": latest.active_sessions if latest else 0,
             "instance_type": latest_instance.instance_type if latest_instance else "",
+            "action_url": f"/monitor/agent/{quote(str(agent.agent_name), safe='')}/",
         })
 
     # Agent list
@@ -1772,15 +2105,744 @@ def dashboard(request):
         agent_monitoring_critical_count = int(external_critical_count)
         request.session["agent_monitoring_critical_count_cache"] = agent_monitoring_critical_count
 
+    external_status_summary = _external_agent_monitoring_status_summary()
+    top_cpu_hosts = []
+    top_memory_hosts = []
+    external_security_rows = None
+    # Host overview must come only from external API telemetry.
+    # Do not fallback to local DB-agent rows.
+    display_total_agents = 0
+    display_online_count = 0
+    display_offline_count = 0
+    host_overview_rows = []
+    if external_status_summary:
+        display_total_agents = int(external_status_summary.get("total") or 0)
+        display_online_count = int(external_status_summary.get("online") or 0)
+        display_offline_count = int(external_status_summary.get("offline") or 0)
+        host_overview_rows = list(external_status_summary.get("rows") or [])
+        if host_overview_rows:
+            top_cpu_hosts = sorted(
+                host_overview_rows,
+                key=lambda x: float(x.get("host_cpu") or 0.0),
+                reverse=True,
+            )[:5]
+            top_memory_hosts = sorted(
+                host_overview_rows,
+                key=lambda x: float(x.get("host_memory") or 0.0),
+                reverse=True,
+            )[:5]
+        status_map = external_status_summary.get("status_map") or {}
+        if isinstance(status_map, dict):
+            for row in agent_overview:
+                key_candidates = [
+                    str(row.get("hostname") or "").strip().lower(),
+                    str(row.get("agent_name") or "").strip().lower(),
+                ]
+                mapped = ""
+                for k in key_candidates:
+                    if k and k in status_map:
+                        mapped = str(status_map.get(k) or "").strip().lower()
+                        break
+                if mapped == "online":
+                    row["is_online"] = True
+                    row["status"] = "Online"
+                elif mapped == "offline":
+                    row["is_online"] = False
+                    row["status"] = "Offline"
+    if host_overview_rows:
+        external_security_rows = _external_agent_hardening_failed_summary(host_overview_rows)
+
+    # Host and database are different entities:
+    # - Host overview is agent-based.
+    # - Database overview is based on registered database targets.
+    host_type_counts = {}
+    db_type_status = defaultdict(lambda: {"online": 0, "offline": 0, "total": 0})
+    online_by_agent = {str(r.get("agent_name") or ""): bool(r.get("is_online")) for r in agent_overview}
+    db_targets_qs = RegisteredInfraTarget.objects.filter(
+        is_active=True,
+        target_type="database",
+        agent__agent_name__in=agent_name_scope,
+    ).values("agent__agent_name", "target_subtype", "target_name")
+    for row in db_targets_qs:
+        db_type = str(row.get("target_subtype") or row.get("target_name") or "Database").strip() or "Database"
+        is_online = bool(online_by_agent.get(str(row.get("agent__agent_name") or ""), False))
+        db_type_status[db_type]["total"] += 1
+        if is_online:
+            db_type_status[db_type]["online"] += 1
+        else:
+            db_type_status[db_type]["offline"] += 1
+
+    # Fallback when no registered database targets are present.
+    if not db_type_status:
+        for row in agent_overview:
+            db_type = str(row.get("db_type") or "Database")
+            is_online = bool(row.get("is_online"))
+            db_type_status[db_type]["total"] += 1
+            if is_online:
+                db_type_status[db_type]["online"] += 1
+            else:
+                db_type_status[db_type]["offline"] += 1
+
+    db_status_rows = [
+        {
+            "db_type": dbt,
+            "total": vals["total"],
+            "online": vals["online"],
+            "offline": vals["offline"],
+            "status": "Healthy" if vals["offline"] == 0 and vals["total"] > 0 else ("Watch" if vals["online"] > 0 else "Down"),
+        }
+        for dbt, vals in sorted(db_type_status.items(), key=lambda kv: (-kv[1]["total"], kv[0]))
+    ]
+
+    db_instance_rows = []
+
+    # Database Overview should show only real database agents
+    # (same intent as databases page), not infra/host/service targets.
+    for row in agent_overview:
+        agent_name = str(row.get("agent_name") or "").strip()
+        if not agent_name:
+            continue
+        db_type_value = str(row.get("db_type") or "").strip()
+        if not db_type_value or db_type_value.lower() == "other":
+            continue
+        db_instance_rows.append({
+            "db_name": agent_name,
+            "agent_name": agent_name,
+            "db_type": db_type_value,
+            "status": "Online" if bool(row.get("is_online")) else "Offline",
+            "db_cpu": float(row.get("db_cpu") or 0.0),
+            "memory": float(row.get("host_memory") or 0.0),
+            "action_url": str(row.get("action_url") or f"/monitor/agent/{quote(agent_name, safe='')}/"),
+        })
+
+    def _conn_status_oracle(conn):
+        try:
+            import oracledb
+            kwargs = {
+                "host": conn.host,
+                "port": int(conn.port or 1521),
+                "user": conn.username or None,
+                "password": conn.password or None,
+                "timeout": 4,
+            }
+            if conn.service_name:
+                kwargs["service_name"] = conn.service_name
+            elif conn.sid:
+                kwargs["sid"] = conn.sid
+            dbc = oracledb.connect(**kwargs)
+            dbc.close()
+            return "Online"
+        except Exception:
+            return "Offline"
+
+    def _conn_status_postgres(conn):
+        try:
+            import psycopg2
+            kwargs = {
+                "host": conn.host,
+                "port": int(conn.port or 5432),
+                "dbname": conn.database or "postgres",
+                "connect_timeout": 4,
+            }
+            if conn.username:
+                kwargs["user"] = conn.username
+            if conn.password:
+                kwargs["password"] = conn.password
+            if conn.sslmode:
+                kwargs["sslmode"] = conn.sslmode
+            dbc = psycopg2.connect(**kwargs)
+            db_cpu = 0.0
+            memory_pct = 0.0
+            try:
+                cur = dbc.cursor()
+                cur.execute(
+                    """
+                    SELECT
+                        COALESCE(SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END), 0) AS active_count,
+                        COUNT(*) AS total_count
+                    FROM pg_stat_activity
+                    """
+                )
+                row = cur.fetchone() or (0, 0)
+                active_count = float(row[0] or 0.0)
+                total_count = float(row[1] or 0.0)
+                if total_count > 0:
+                    db_cpu = min(100.0, (active_count / total_count) * 100.0)
+
+                cur.execute("SELECT setting FROM pg_settings WHERE name='max_connections'")
+                max_conn_row = cur.fetchone()
+                max_connections = float(max_conn_row[0]) if max_conn_row and max_conn_row[0] is not None else 0.0
+                cur.execute("SELECT COUNT(*) FROM pg_stat_activity")
+                cur_conn_row = cur.fetchone()
+                current_connections = float(cur_conn_row[0]) if cur_conn_row and cur_conn_row[0] is not None else 0.0
+                if max_connections > 0:
+                    memory_pct = min(100.0, (current_connections / max_connections) * 100.0)
+                cur.close()
+            except Exception:
+                db_cpu = 0.0
+                memory_pct = 0.0
+            dbc.close()
+            return "Online", db_cpu, memory_pct
+        except Exception:
+            return "Offline", 0.0, 0.0
+
+    def _conn_status_mysql(conn):
+        try:
+            import mysql.connector
+            dbc = mysql.connector.connect(
+                host=conn.host,
+                port=int(conn.port or 3306),
+                database=(conn.database or None),
+                user=(conn.username or None),
+                password=(conn.password or None),
+                connection_timeout=4,
+            )
+            dbc.close()
+            return "Online"
+        except Exception:
+            return "Offline"
+
+    def _conn_status_mongo(conn):
+        try:
+            from pymongo import MongoClient
+            protocol = str(conn.protocol or "mongodb://").strip() or "mongodb://"
+            uri = protocol
+            if conn.username or conn.password:
+                uri += f"{urllib.parse.quote_plus(conn.username or '')}:{urllib.parse.quote_plus(conn.password or '')}@"
+            uri += str(conn.host or "").strip()
+            if protocol == "mongodb://":
+                uri += f":{int(conn.port or 27017)}"
+            uri += "/"
+            if conn.database:
+                uri += urllib.parse.quote_plus(conn.database)
+            params = []
+            if conn.auth_source:
+                params.append(f"authSource={urllib.parse.quote_plus(conn.auth_source)}")
+            if params:
+                uri += "?" + "&".join(params)
+            timeout_ms = int(os.getenv("ACTMON_MONGO_SERVER_SELECTION_TIMEOUT_MS", "10000"))
+            connect_timeout_ms = int(os.getenv("ACTMON_MONGO_CONNECT_TIMEOUT_MS", "10000"))
+            socket_timeout_ms = int(os.getenv("ACTMON_MONGO_SOCKET_TIMEOUT_MS", "15000"))
+            if protocol == "mongodb+srv://" and "tls=" not in uri.lower():
+                uri += ("&" if "?" in uri else "?") + "tls=true"
+            client = MongoClient(
+                uri,
+                serverSelectionTimeoutMS=timeout_ms,
+                connectTimeoutMS=connect_timeout_ms,
+                socketTimeoutMS=socket_timeout_ms,
+                retryWrites=True,
+            )
+            client.admin.command("ping")
+            try:
+                client.close()
+            except Exception:
+                pass
+            return "Online"
+        except Exception:
+            return "Offline"
+
+    def _conn_status_clickhouse(conn):
+        def _derive_metrics_from_pairs(pairs):
+            metrics = {str(k): float(v or 0.0) for k, v in (pairs or [])}
+            running_queries = float(metrics.get("Query") or 0.0)
+            memory_tracking = float(metrics.get("MemoryTracking") or 0.0)
+            os_memory_total = float(metrics.get("OSMemoryTotal") or 0.0)
+            max_threads = float(metrics.get("MaxThreads") or 0.0)
+            db_cpu_pct = 0.0
+            memory_pct = 0.0
+            if max_threads > 0:
+                db_cpu_pct = min(100.0, (running_queries / max_threads) * 100.0)
+            elif running_queries > 0:
+                db_cpu_pct = min(100.0, running_queries * 10.0)
+            if os_memory_total > 0:
+                memory_pct = min(100.0, (memory_tracking / os_memory_total) * 100.0)
+            return float(db_cpu_pct), float(memory_pct)
+
+        protocol = str(conn.protocol or "native").strip().lower()
+        preferred_port = int(conn.port or (8123 if protocol == "http" else 9000))
+        candidates = [(protocol, preferred_port)]
+        if protocol == "http":
+            candidates.append(("native", 9000))
+        else:
+            candidates.append(("http", 8123))
+
+        for mode, port in candidates:
+            try:
+                if mode == "http":
+                    import clickhouse_connect
+                    client = clickhouse_connect.get_client(
+                        host=conn.host,
+                        port=port,
+                        username=conn.username or "default",
+                        password=conn.password or "",
+                        database=conn.database or "default",
+                        connect_timeout=4,
+                        send_receive_timeout=8,
+                    )
+                    client.query("SELECT 1")
+                    pairs = []
+                    try:
+                        r1 = client.query("""
+                            SELECT metric, value
+                            FROM system.metrics
+                            WHERE metric IN ('Query')
+                        """)
+                        r2 = client.query("""
+                            SELECT metric, value
+                            FROM system.asynchronous_metrics
+                            WHERE metric IN ('MemoryTracking', 'OSMemoryTotal')
+                        """)
+                        r3 = client.query("""
+                            SELECT 'MaxThreads' AS metric, toFloat64(value) AS value
+                            FROM system.settings
+                            WHERE name='max_threads'
+                        """)
+                        pairs = (r1.result_rows or []) + (r2.result_rows or []) + (r3.result_rows or [])
+                    except Exception:
+                        pairs = []
+                    try:
+                        client.close()
+                    except Exception:
+                        pass
+                    db_cpu_pct, memory_pct = _derive_metrics_from_pairs(pairs)
+                    return "Online", db_cpu_pct, memory_pct
+                from clickhouse_driver import Client
+                client = Client(
+                    host=conn.host,
+                    port=port,
+                    user=conn.username or "default",
+                    password=conn.password or "",
+                    database=conn.database or "default",
+                    connect_timeout=4,
+                    send_receive_timeout=4,
+                )
+                client.execute("SELECT 1")
+                pairs = []
+                try:
+                    q1 = client.execute("""
+                        SELECT metric, value
+                        FROM system.metrics
+                        WHERE metric IN ('Query')
+                    """)
+                    q2 = client.execute("""
+                        SELECT metric, value
+                        FROM system.asynchronous_metrics
+                        WHERE metric IN ('MemoryTracking', 'OSMemoryTotal')
+                    """)
+                    q3 = client.execute("""
+                        SELECT 'MaxThreads' AS metric, toFloat64(value) AS value
+                        FROM system.settings
+                        WHERE name='max_threads'
+                    """)
+                    pairs = (q1 or []) + (q2 or []) + (q3 or [])
+                except Exception:
+                    pairs = []
+                try:
+                    client.disconnect()
+                except Exception:
+                    pass
+                db_cpu_pct, memory_pct = _derive_metrics_from_pairs(pairs)
+                return "Online", db_cpu_pct, memory_pct
+            except Exception:
+                continue
+        return "Offline", 0.0, 0.0
+
+    existing_keys = {str(r.get("db_name") or "").strip().lower() for r in db_instance_rows}
+    for conn in OracleConnection.objects.all().order_by("name"):
+        key = str(conn.name or "").strip().lower()
+        if key and key in existing_keys:
+            continue
+        existing_keys.add(key)
+        db_instance_rows.append({
+            "db_name": conn.name,
+            "agent_name": "",
+            "db_type": "Oracle",
+            "status": _conn_status_oracle(conn),
+            "db_cpu": 0.0,
+            "memory": 0.0,
+            "action_url": f"/monitor/oracle/dashboard/{conn.id}/",
+        })
+    for conn in PostgresConnection.objects.all().order_by("name"):
+        key = str(conn.name or "").strip().lower()
+        if key and key in existing_keys:
+            continue
+        existing_keys.add(key)
+        pg_status, pg_cpu, pg_memory = _conn_status_postgres(conn)
+        db_instance_rows.append({
+            "db_name": conn.name,
+            "agent_name": "",
+            "db_type": "PostgreSQL",
+            "status": pg_status,
+            "db_cpu": float(pg_cpu or 0.0),
+            "memory": float(pg_memory or 0.0),
+            "action_url": f"/monitor/postgres/dashboard/{conn.id}/",
+        })
+    for conn in MySQLConnection.objects.all().order_by("name"):
+        key = str(conn.name or "").strip().lower()
+        if key and key in existing_keys:
+            continue
+        existing_keys.add(key)
+        db_instance_rows.append({
+            "db_name": conn.name,
+            "agent_name": "",
+            "db_type": "MySQL",
+            "status": _conn_status_mysql(conn),
+            "db_cpu": 0.0,
+            "memory": 0.0,
+            "action_url": f"/monitor/mysql/dashboard/{conn.id}/",
+        })
+    for conn in MongoConnection.objects.all().order_by("name"):
+        key = str(conn.name or "").strip().lower()
+        if key and key in existing_keys:
+            continue
+        existing_keys.add(key)
+        db_instance_rows.append({
+            "db_name": conn.name,
+            "agent_name": "",
+            "db_type": "MongoDB",
+            "status": _conn_status_mongo(conn),
+            "db_cpu": 0.0,
+            "memory": 0.0,
+            "action_url": f"/monitor/mongo/dashboard/{conn.id}/",
+        })
+    for conn in ClickhouseConnection.objects.all().order_by("name"):
+        key = str(conn.name or "").strip().lower()
+        if key and key in existing_keys:
+            continue
+        existing_keys.add(key)
+        ch_status, ch_cpu, ch_memory = _conn_status_clickhouse(conn)
+        db_instance_rows.append({
+            "db_name": conn.name,
+            "agent_name": "",
+            "db_type": "ClickHouse",
+            "status": ch_status,
+            "db_cpu": float(ch_cpu or 0.0),
+            "memory": float(ch_memory or 0.0),
+            "action_url": f"/monitor/clickhouse/dashboard/{conn.id}/",
+        })
+
+    db_total_count = len(db_instance_rows)
+    db_online_count = sum(1 for r in db_instance_rows if r.get("status") == "Online")
+    db_offline_count = sum(1 for r in db_instance_rows if r.get("status") == "Offline")
+
+    def _db_problem_score(row):
+        is_offline = str(row.get("status") or "").lower() == "offline"
+        db_cpu_val = float(row.get("db_cpu") or 0.0)
+        memory_val = float(row.get("memory") or 0.0)
+        base = (db_cpu_val * 0.7) + (memory_val * 0.3)
+        return base + (1000.0 if is_offline else 0.0)
+
+    top_problematic_db_instances = sorted(
+        db_instance_rows,
+        key=lambda r: (-_db_problem_score(r), str(r.get("db_name") or "").lower()),
+    )[:5]
+
+    # Keep host CPU/memory leaders API-only; no local host rollup fallback.
+
+    incident_counts = defaultdict(lambda: {"Critical": 0, "Warning": 0, "Info": 0})
+    for row in (
+        Incident.objects
+        .filter(agent__agent_name__in=agent_name_scope, is_active=True)
+        .values("agent__agent_name", "severity")
+        .annotate(total=Count("id"))
+    ):
+        an = str(row.get("agent__agent_name") or "")
+        sev = str(row.get("severity") or "Info")
+        incident_counts[an][sev] = int(row.get("total") or 0)
+
+    oracle_security_map = {}
+    for snap in OracleDbSnapshot.objects.filter(agent_name__in=agent_name_scope).order_by("-timestamp"):
+        if snap.agent_name not in oracle_security_map:
+            oracle_security_map[snap.agent_name] = snap.security or {}
+
+    sqlserver_security_map = {}
+    for snap in SqlServerDbSnapshot.objects.filter(agent_name__in=agent_name_scope).order_by("-timestamp"):
+        if snap.agent_name not in sqlserver_security_map:
+            sqlserver_security_map[snap.agent_name] = snap.security or {}
+
+    security_rollup = {}
+    for row in agent_overview:
+        agent_name = str(row.get("agent_name") or "")
+        host_key = str(row.get("hostname") or agent_name).strip() or agent_name
+        sec_payload = oracle_security_map.get(agent_name) or sqlserver_security_map.get(agent_name) or {}
+        failed_login_24h = int(sec_payload.get("failed_login_24h") or sec_payload.get("failed_logins_24h") or 0)
+        locked_accounts = int(sec_payload.get("locked_accounts") or 0)
+        critical_inc = int(incident_counts[agent_name]["Critical"])
+        warning_inc = int(incident_counts[agent_name]["Warning"])
+        host_cpu_val = float(row.get("host_cpu") or 0.0)
+        host_mem_val = float(row.get("host_memory") or 0.0)
+        is_online = bool(row.get("is_online"))
+
+        if host_key not in security_rollup:
+            security_rollup[host_key] = {
+                "agent_name": host_key,
+                "host": host_key,
+                "is_online_any": is_online,
+                "host_cpu": host_cpu_val,
+                "host_memory": host_mem_val,
+                "critical_incidents": critical_inc,
+                "warning_incidents": warning_inc,
+                "failed_login_24h": failed_login_24h,
+                "locked_accounts": locked_accounts,
+                "action_url": str(row.get("action_url") or f"/monitor/agent/{quote(agent_name, safe='')}/"),
+            }
+            continue
+
+        rolled = security_rollup[host_key]
+        rolled["is_online_any"] = bool(rolled["is_online_any"] or is_online)
+        rolled["host_cpu"] = max(float(rolled["host_cpu"]), host_cpu_val)
+        rolled["host_memory"] = max(float(rolled["host_memory"]), host_mem_val)
+        rolled["critical_incidents"] = int(rolled["critical_incidents"]) + critical_inc
+        rolled["warning_incidents"] = int(rolled["warning_incidents"]) + warning_inc
+        rolled["failed_login_24h"] = int(rolled["failed_login_24h"]) + failed_login_24h
+        rolled["locked_accounts"] = int(rolled["locked_accounts"]) + locked_accounts
+
+    security_rows = []
+    for host_key, rolled in security_rollup.items():
+        critical_inc = int(rolled.get("critical_incidents") or 0)
+        warning_inc = int(rolled.get("warning_incidents") or 0)
+        failed_login_24h = int(rolled.get("failed_login_24h") or 0)
+        locked_accounts = int(rolled.get("locked_accounts") or 0)
+        host_cpu_val = float(rolled.get("host_cpu") or 0.0)
+        host_mem_val = float(rolled.get("host_memory") or 0.0)
+        is_online = bool(rolled.get("is_online_any"))
+
+        risk_score = 0
+        reasons = []
+        if critical_inc > 0:
+            risk_score += critical_inc * 40
+            reasons.append(f"{critical_inc} critical incidents")
+        if warning_inc > 0:
+            risk_score += warning_inc * 20
+            reasons.append(f"{warning_inc} warning incidents")
+        if failed_login_24h > 0:
+            risk_score += min(failed_login_24h * 2, 30)
+            reasons.append(f"{failed_login_24h} failed logins (24h)")
+        if locked_accounts > 0:
+            risk_score += locked_accounts * 10
+            reasons.append(f"{locked_accounts} locked accounts")
+        if not is_online:
+            risk_score += 15
+            reasons.append("host offline")
+        if host_cpu_val >= 90:
+            risk_score += 10
+            reasons.append(f"high host CPU {host_cpu_val:.1f}%")
+        if host_mem_val >= 90:
+            risk_score += 10
+            reasons.append(f"high memory {host_mem_val:.1f}%")
+
+        security_rows.append({
+            "agent_name": host_key,
+            "host": rolled.get("host") or host_key,
+            "status": "Online" if is_online else "Offline",
+            "risk_score": risk_score,
+            "critical_incidents": critical_inc,
+            "warning_incidents": warning_inc,
+            "failed_login_24h": failed_login_24h,
+            "locked_accounts": locked_accounts,
+            "action_url": rolled.get("action_url") or "#",
+            "reasons": ", ".join(reasons) if reasons else "No active security indicators",
+        })
+
+    top_security_instances = sorted(security_rows, key=lambda x: x["risk_score"], reverse=True)[:5]
+    if external_security_rows:
+        top_security_instances = [
+            {
+                "agent_name": str(r.get("agent_name") or "-"),
+                "status": str(r.get("status") or "Unknown"),
+                "risk_score": int(r.get("failed_hardening_checks") or 0),
+                "failed_hardening_checks": int(r.get("failed_hardening_checks") or 0),
+                "reasons": (
+                    ", ".join(r.get("failed_checks") or [])
+                    if (r.get("failed_checks") or [])
+                    else "No failed hardening checks"
+                ),
+                "action_url": str(r.get("action_url") or "#"),
+            }
+            for r in (external_security_rows[:5])
+        ]
+
+    # Registration-level counts (requested): Oracle tenancies + Azure/AWS accounts.
+    oracle_instances = OracleTenancy.objects.filter(
+        cloud_account_id__in=oracle_account_ids
+    ).count()
+    azure_instances = CloudAccount.objects.filter(
+        provider="Azure",
+        is_active=True,
+        id__in=azure_account_ids,
+    ).count()
+    aws_instances = CloudAccount.objects.filter(
+        provider="AWS",
+        is_active=True,
+        id__in=aws_account_ids,
+    ).count()
+
+    oracle_rate = float(
+        os.getenv(
+            "ACTMON_DASHBOARD_ORACLE_TENANCY_MONTH",
+            os.getenv("ACTMON_DASHBOARD_ORACLE_INSTANCE_MONTH", "70"),
+        )
+    )
+    azure_rate = float(
+        os.getenv(
+            "ACTMON_DASHBOARD_AZURE_ACCOUNT_MONTH",
+            os.getenv("ACTMON_DASHBOARD_AZURE_INSTANCE_MONTH", "65"),
+        )
+    )
+    aws_rate = float(
+        os.getenv(
+            "ACTMON_DASHBOARD_AWS_ACCOUNT_MONTH",
+            os.getenv("ACTMON_DASHBOARD_AWS_INSTANCE_MONTH", "55"),
+        )
+    )
+
+    oracle_monthly_cost = round(oracle_instances * oracle_rate, 2)
+    oracle_cost_currency = "USD"
+    oracle_cost_mode = "Estimated"
+    oracle_cost_basis = "Estimated monthly model"
+    if oracle_instances > 0:
+        try:
+            cost_window = _resolve_cost_window("last_30_days")
+            tenancy_targets = list(
+                OracleTenancy.objects
+                .select_related("cloud_account")
+                .filter(cloud_account_id__in=oracle_account_ids)
+            )
+            actual_period_total = 0.0
+            success_count = 0
+            for t in tenancy_targets:
+                if not str(t.tenancy_ocid or "").strip():
+                    continue
+                try:
+                    result = _fetch_oci_actual_cost_by_service(
+                        t.cloud_account,
+                        t.tenancy_ocid,
+                        days=cost_window["days"],
+                        start_utc=cost_window["start_utc"],
+                        end_utc=cost_window["end_utc"],
+                    )
+                    actual_period_total += float(result.get("total") or 0.0)
+                    oracle_cost_currency = str(result.get("currency") or oracle_cost_currency)
+                    success_count += 1
+                except Exception:
+                    continue
+            if success_count > 0:
+                oracle_monthly_cost = (actual_period_total / max(float(cost_window["days"]), 1.0)) * 30.0
+                oracle_cost_mode = "Actual"
+                oracle_cost_basis = "OCI actual cost (last 30 days normalized to monthly run-rate)"
+        except Exception:
+            pass
+
+    cloud_rows = [
+        {
+            "provider": "Oracle",
+            "registered_instances": oracle_instances,
+            "status": "Configured" if oracle_instances > 0 else "Not Registered",
+            "estimated_cost": round(oracle_monthly_cost, 2),
+            "cost_currency": oracle_cost_currency,
+            "cost_mode": oracle_cost_mode,
+            "cost_basis": oracle_cost_basis,
+            "action_url": "/monitor/cloud/oracle/cost/",
+        },
+        {
+            "provider": "Azure",
+            "registered_instances": azure_instances,
+            "status": "Configured" if azure_instances > 0 else "Not Registered",
+            "estimated_cost": round(azure_instances * azure_rate, 2),
+            "cost_currency": "USD",
+            "cost_mode": "Estimated",
+            "cost_basis": "Estimated monthly model",
+            "action_url": "/monitor/cloud/azure/cost/",
+        },
+        {
+            "provider": "AWS",
+            "registered_instances": aws_instances,
+            "status": "Configured" if aws_instances > 0 else "Not Registered",
+            "estimated_cost": round(aws_instances * aws_rate, 2),
+            "cost_currency": "USD",
+            "cost_mode": "Estimated",
+            "cost_basis": "Estimated monthly model",
+            "action_url": "/monitor/cloud/aws/cost/",
+        },
+    ]
+
+    # Normalize all provider costs to INR for a single comparable dashboard view.
+    source_currencies = [str(r.get("cost_currency") or "USD").strip().upper() for r in cloud_rows]
+    fx_payload = _get_live_inr_rates(source_currencies)
+    fx_rates = fx_payload.get("rates") if isinstance(fx_payload, dict) else {}
+    if not isinstance(fx_rates, dict):
+        fx_rates = {}
+
+    def _fx_to_inr(currency_code):
+        code = str(currency_code or "USD").strip().upper()
+        try:
+            return float(fx_rates.get(code) or fx_rates.get("USD") or 83.0)
+        except Exception:
+            return 83.0
+
+    for row in cloud_rows:
+        src_curr = str(row.get("cost_currency") or "USD").strip().upper()
+        src_amount = float(row.get("estimated_cost") or 0.0)
+        fx_rate = _fx_to_inr(src_curr)
+        row["cost_inr"] = round(src_amount * fx_rate, 2)
+        row["cost_inr_source_currency"] = src_curr
+        row["cost_inr_fx"] = fx_rate
+
+    cloud_cost_chart_labels = [r["provider"] for r in cloud_rows]
+    cloud_cost_chart_values = [float(r.get("cost_inr") or 0.0) for r in cloud_rows]
+    fx_source = str(fx_payload.get("source") or "fallback")
+    if fx_source == "live":
+        cloud_cost_chart_note = "All cloud costs shown in INR using live FX rates."
+    elif fx_source == "live-cache":
+        cloud_cost_chart_note = "All cloud costs shown in INR using cached live FX rates."
+    else:
+        cloud_cost_chart_note = "All cloud costs shown in INR using fallback FX rates."
+
+    dashboard_charts = {
+        "host_type": {
+            "labels": [],
+            "values": [],
+        },
+        "host_status": {
+            "labels": ["Online", "Offline"],
+            "values": [display_online_count, display_offline_count],
+        },
+        "db_type_status": {
+            "labels": [r["db_type"] for r in db_status_rows],
+            "online": [r["online"] for r in db_status_rows],
+            "offline": [r["offline"] for r in db_status_rows],
+        },
+        "db_overview_status": {
+            "labels": ["Online", "Offline"],
+            "values": [db_online_count, db_offline_count],
+        },
+        "cloud_cost": {
+            "labels": cloud_cost_chart_labels,
+            "values": cloud_cost_chart_values,
+        },
+        "top_cpu": {
+            "labels": [r["agent_name"] for r in top_cpu_hosts],
+            "values": [float(r.get("host_cpu") or 0.0) for r in top_cpu_hosts],
+        },
+        "top_memory": {
+            "labels": [r["agent_name"] for r in top_memory_hosts],
+            "values": [float(r.get("host_memory") or 0.0) for r in top_memory_hosts],
+        },
+        "top_security": {
+            "labels": [r["agent_name"] for r in top_security_instances],
+            "values": [int(r.get("risk_score") or 0) for r in top_security_instances],
+        },
+    }
+
     context = {
         'user_display_name': user_display_name,
         'metrics': metrics[:10],
         'agent_overview': agent_overview,
-        'online_count': online_count,
-        'offline_count': offline_count,
+        'online_count': display_online_count,
+        'offline_count': display_offline_count,
         'agents': agent_list,
         'agent_summary': agent_summary,
-        'total_agents': len(agent_list),
+        'total_agents': display_total_agents,
         'health_counts': health_counts,
         'stats': stats,
         'chart_data': json.dumps(chart_data),
@@ -1889,9 +2951,764 @@ def dashboard(request):
         'show_no_agent_data_message': (len(agent_overview) == 0),
         'can_manage_users': (current_role == "Admin"),
         'agent_monitoring_critical_count': int(agent_monitoring_critical_count or 0),
+        'host_type_counts': dict(host_type_counts),
+        'db_status_rows': db_status_rows,
+        'db_total_count': db_total_count,
+        'db_online_count': db_online_count,
+        'db_offline_count': db_offline_count,
+        'top_problematic_db_instances': top_problematic_db_instances,
+        'cloud_rows': cloud_rows,
+        'cloud_cost_chart_note': cloud_cost_chart_note,
+        'top_cpu_hosts': top_cpu_hosts,
+        'top_memory_hosts': top_memory_hosts,
+        'top_security_instances': top_security_instances,
+        'dashboard_charts': json.dumps(dashboard_charts),
+        'host_overview_rows': host_overview_rows[:10],
     }
     
     return render(request, 'dashboard.html', context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def database_register(request):
+    from .models import MongoConnection, PostgresConnection, ClickhouseConnection, MySQLConnection, OracleConnection
+    from urllib.parse import urlparse, parse_qs
+
+    def _to_int(value, default_value):
+        try:
+            return int(str(value).strip())
+        except Exception:
+            return default_value
+
+    def _host_and_port_from_netloc(netloc):
+        host_port = str(netloc or "").strip()
+        if "@" in host_port:
+            host_port = host_port.split("@", 1)[1]
+        host_port = host_port.split(",", 1)[0].strip()
+        if not host_port:
+            return "", None
+        if ":" in host_port and host_port.count(":") == 1:
+            h, p = host_port.rsplit(":", 1)
+            return h.strip(), _to_int(p, None)
+        return host_port, None
+
+    def _parse_uri(raw_uri, allowed_schemes):
+        uri = str(raw_uri or "").strip()
+        if not uri:
+            raise ValueError("Connection URI is required.")
+        parsed = urlparse(uri)
+        scheme = str(parsed.scheme or "").strip().lower()
+        if scheme not in allowed_schemes:
+            raise ValueError(f"Unsupported URI scheme '{scheme}'. Allowed: {', '.join(sorted(allowed_schemes))}.")
+        host = parsed.hostname or ""
+        port = parsed.port
+        if not host:
+            host, parsed_port = _host_and_port_from_netloc(parsed.netloc)
+            if port is None:
+                port = parsed_port
+        return parsed, host, port
+
+    def _parse_oracle_tns_descriptor(raw_tns):
+        raw = str(raw_tns or "").strip()
+        if not raw:
+            return {}
+        normalized = " ".join(raw.split())
+
+        def _match(pattern):
+            m = re.search(pattern, normalized, flags=re.IGNORECASE)
+            return (m.group(1).strip() if m else "")
+
+        parsed = {
+            "host": _match(r"HOST\s*=\s*([^)]+)"),
+            "port": _match(r"PORT\s*=\s*([0-9]+)"),
+            "service_name": _match(r"SERVICE_NAME\s*=\s*([^)]+)"),
+            "sid": _match(r"\bSID\s*=\s*([^)]+)"),
+        }
+        return {k: v for k, v in parsed.items() if v}
+
+    context = {
+        "error": "",
+        "success": "",
+        "selected_db_type": "Oracle",
+        "selected_registration_mode": "standard",
+        "form_data": {},
+    }
+
+    if request.method == "POST":
+        db_type = str(request.POST.get("db_type", "Oracle") or "Oracle").strip()
+        registration_mode = str(request.POST.get("registration_mode", "standard") or "standard").strip().lower()
+        name = str(request.POST.get("name", "") or "").strip()
+        context["selected_db_type"] = db_type
+        context["selected_registration_mode"] = registration_mode
+        context["form_data"] = {k: v for k, v in request.POST.items()}
+
+        if not name:
+            context["error"] = "Connection name is required."
+            return render(request, "database_register.html", context)
+
+        try:
+            if db_type in {"Oracle", "OracleADW"}:
+                username = str(request.POST.get("username", "") or "").strip()
+                password = str(request.POST.get("password", "") or "").strip()
+                host = ""
+                port = 1521
+                service_name = ""
+                sid = ""
+                if registration_mode == "tns":
+                    tns_descriptor = str(request.POST.get("tns_descriptor", "") or "").strip()
+                    parsed = _parse_oracle_tns_descriptor(tns_descriptor)
+                    host = parsed.get("host", "")
+                    port = _to_int(parsed.get("port", 1521), 1521)
+                    service_name = parsed.get("service_name", "")
+                    sid = parsed.get("sid", "")
+                elif registration_mode == "ezconnect":
+                    ez = str(request.POST.get("oracle_connect_string", "") or "").strip().lstrip("/")
+                    m = re.match(r"^(?P<host>[^:/]+)(?::(?P<port>[0-9]+))?(?:/(?P<svc>[^/?]+))?", ez)
+                    if not m:
+                        raise ValueError("Invalid Oracle EZ Connect string. Example: db-host:1521/ORCLPDB1")
+                    host = str(m.group("host") or "").strip()
+                    port = _to_int(m.group("port") or "1521", 1521)
+                    service_name = str(m.group("svc") or "").strip()
+                    sid = str(request.POST.get("sid", "") or "").strip()
+                else:
+                    host = str(request.POST.get("host", "") or "").strip()
+                    port = _to_int(request.POST.get("port", "1521"), 1521)
+                    service_name = str(request.POST.get("service_name", "") or "").strip()
+                    sid = str(request.POST.get("sid", "") or "").strip()
+                if not host:
+                    raise ValueError("Oracle host is required.")
+                if not service_name and not sid:
+                    raise ValueError("Provide Oracle service name or SID.")
+                OracleConnection.objects.create(
+                    name=name, host=host, port=port, service_name=service_name, sid=sid,
+                    username=username, password=password
+                )
+            elif db_type == "PostgreSQL":
+                host = str(request.POST.get("host", "") or "").strip()
+                port = _to_int(request.POST.get("port", "5432"), 5432)
+                database_name = str(request.POST.get("database", "postgres") or "postgres").strip() or "postgres"
+                username = str(request.POST.get("username", "") or "").strip()
+                password = str(request.POST.get("password", "") or "").strip()
+                sslmode = str(request.POST.get("sslmode", "") or "").strip()
+                if registration_mode == "uri":
+                    parsed, parsed_host, parsed_port = _parse_uri(
+                        request.POST.get("connection_uri", ""),
+                        {"postgres", "postgresql"},
+                    )
+                    host = parsed_host
+                    port = int(parsed_port or 5432)
+                    database_name = (parsed.path or "").strip("/").strip() or "postgres"
+                    if parsed.username:
+                        username = parsed.username
+                    if parsed.password:
+                        password = parsed.password
+                    query = parse_qs(parsed.query or "")
+                    if query.get("sslmode"):
+                        sslmode = str(query["sslmode"][0] or "").strip()
+                if not host:
+                    raise ValueError("PostgreSQL host is required.")
+                PostgresConnection.objects.create(
+                    name=name,
+                    host=host,
+                    port=port,
+                    database=database_name,
+                    username=username,
+                    password=password,
+                    sslmode=sslmode,
+                )
+            elif db_type == "MySQL":
+                host = str(request.POST.get("host", "") or "").strip()
+                port = _to_int(request.POST.get("port", "3306"), 3306)
+                database_name = str(request.POST.get("database", "") or "").strip()
+                username = str(request.POST.get("username", "") or "").strip()
+                password = str(request.POST.get("password", "") or "").strip()
+                if registration_mode == "uri":
+                    parsed, parsed_host, parsed_port = _parse_uri(
+                        request.POST.get("connection_uri", ""),
+                        {"mysql", "mysql+pymysql"},
+                    )
+                    host = parsed_host
+                    port = int(parsed_port or 3306)
+                    database_name = (parsed.path or "").strip("/").strip()
+                    if parsed.username:
+                        username = parsed.username
+                    if parsed.password:
+                        password = parsed.password
+                if not host:
+                    raise ValueError("MySQL host is required.")
+                MySQLConnection.objects.create(
+                    name=name,
+                    host=host,
+                    port=port,
+                    database=database_name,
+                    username=username,
+                    password=password,
+                )
+            elif db_type == "MongoDB":
+                host = str(request.POST.get("host", "") or "").strip()
+                port = _to_int(request.POST.get("port", "27017"), 27017)
+                protocol = str(request.POST.get("mongo_protocol", "mongodb://") or "mongodb://").strip() or "mongodb://"
+                database_name = str(request.POST.get("database", "") or "").strip()
+                username = str(request.POST.get("username", "") or "").strip()
+                password = str(request.POST.get("password", "") or "").strip()
+                auth_source = str(request.POST.get("auth_source", "") or "").strip()
+                if registration_mode == "uri":
+                    parsed, parsed_host, parsed_port = _parse_uri(
+                        request.POST.get("connection_uri", ""),
+                        {"mongodb", "mongodb+srv"},
+                    )
+                    host = parsed_host
+                    port = int(parsed_port or (27017 if parsed.scheme == "mongodb" else 27017))
+                    protocol = f"{parsed.scheme}://"
+                    database_name = (parsed.path or "").strip("/").strip()
+                    if parsed.username:
+                        username = parsed.username
+                    if parsed.password:
+                        password = parsed.password
+                    query = parse_qs(parsed.query or "")
+                    if query.get("authSource"):
+                        auth_source = str(query["authSource"][0] or "").strip()
+                if not host:
+                    raise ValueError("MongoDB host is required.")
+                MongoConnection.objects.create(
+                    name=name,
+                    protocol=protocol,
+                    host=host,
+                    port=port,
+                    database=database_name,
+                    username=username,
+                    password=password,
+                    auth_source=auth_source,
+                )
+            elif db_type == "ClickHouse":
+                host = str(request.POST.get("host", "") or "").strip()
+                protocol = str(request.POST.get("clickhouse_protocol", "native") or "native").strip().lower()
+                if protocol not in {"native", "http"}:
+                    protocol = "native"
+                port = _to_int(request.POST.get("port", "9000"), 9000)
+                database_name = str(request.POST.get("database", "default") or "default").strip() or "default"
+                username = str(request.POST.get("username", "") or "").strip()
+                password = str(request.POST.get("password", "") or "").strip()
+                if registration_mode == "uri":
+                    parsed, parsed_host, parsed_port = _parse_uri(
+                        request.POST.get("connection_uri", ""),
+                        {"clickhouse", "http", "https"},
+                    )
+                    host = parsed_host
+                    if parsed.scheme in {"http", "https"}:
+                        protocol = "http"
+                    port = int(parsed_port or (8123 if protocol == "http" else 9000))
+                    database_name = (parsed.path or "").strip("/").strip() or "default"
+                    if parsed.username:
+                        username = parsed.username
+                    if parsed.password:
+                        password = parsed.password
+                    query = parse_qs(parsed.query or "")
+                    if query.get("protocol"):
+                        q_protocol = str(query["protocol"][0] or "").strip().lower()
+                        if q_protocol in {"native", "http"}:
+                            protocol = q_protocol
+                if not host:
+                    raise ValueError("ClickHouse host is required.")
+                ClickhouseConnection.objects.create(
+                    name=name,
+                    host=host,
+                    port=port,
+                    database=database_name,
+                    username=username,
+                    password=password,
+                    protocol=protocol,
+                )
+            else:
+                raise ValueError("Unsupported database type.")
+        except Exception as ex:
+            context["error"] = str(ex)
+            return render(request, "database_register.html", context)
+
+        return redirect("/monitor/databases/?registered=1")
+
+    return render(request, "database_register.html", context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def databases_overview(request):
+    from .models import MongoConnection, PostgresConnection, ClickhouseConnection, MySQLConnection, OracleConnection
+    import urllib.parse
+
+    def _format_uptime_days(total_seconds):
+        try:
+            sec = int(float(total_seconds or 0))
+        except Exception:
+            sec = 0
+        if sec < 0:
+            sec = 0
+        days = sec // 86400
+        rem = sec % 86400
+        hours = rem // 3600
+        rem = rem % 3600
+        minutes = rem // 60
+        seconds = rem % 60
+        return f"{days}d {hours:02d}:{minutes:02d}:{seconds:02d}"
+
+    def _login_status_oracle(conn):
+        try:
+            import oracledb
+            kwargs = {
+                "host": conn.host,
+                "port": int(conn.port or 1521),
+                "user": conn.username or None,
+                "password": conn.password or None,
+                "timeout": 5,
+            }
+            service_name = str(conn.service_name or "").strip()
+            sid = str(conn.sid or "").strip()
+            if service_name:
+                kwargs["service_name"] = service_name
+            elif sid:
+                kwargs["sid"] = sid
+            db_conn = oracledb.connect(**kwargs)
+            db_conn.close()
+            return "Online"
+        except Exception:
+            return "Offline"
+
+    def _login_status_postgres(conn):
+        try:
+            import psycopg2
+            kwargs = {
+                "host": conn.host,
+                "port": int(conn.port or 5432),
+                "dbname": conn.database or "postgres",
+                "connect_timeout": 5,
+            }
+            if conn.username:
+                kwargs["user"] = conn.username
+            if conn.password:
+                kwargs["password"] = conn.password
+            if conn.sslmode:
+                kwargs["sslmode"] = conn.sslmode
+            db_conn = psycopg2.connect(**kwargs)
+            uptime_text = "-"
+            db_cpu = 0.0
+            memory_pct = 0.0
+            try:
+                cur = db_conn.cursor()
+                cur.execute("SELECT EXTRACT(EPOCH FROM (now() - pg_postmaster_start_time()))")
+                row = cur.fetchone()
+                if row and row[0] is not None:
+                    uptime_text = _format_uptime_days(float(row[0]))
+                try:
+                    cur.execute(
+                        """
+                        SELECT
+                            COALESCE(SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END), 0) AS active_count,
+                            COUNT(*) AS total_count
+                        FROM pg_stat_activity
+                        """
+                    )
+                    r2 = cur.fetchone() or (0, 0)
+                    active_count = float(r2[0] or 0.0)
+                    total_count = float(r2[1] or 0.0)
+                    if total_count > 0:
+                        db_cpu = min(100.0, (active_count / total_count) * 100.0)
+                except Exception:
+                    db_cpu = 0.0
+                try:
+                    cur.execute("SELECT setting FROM pg_settings WHERE name='max_connections'")
+                    max_conn_row = cur.fetchone()
+                    max_connections = float(max_conn_row[0]) if max_conn_row and max_conn_row[0] is not None else 0.0
+                    cur.execute("SELECT COUNT(*) FROM pg_stat_activity")
+                    cur_conn_row = cur.fetchone()
+                    current_connections = float(cur_conn_row[0]) if cur_conn_row and cur_conn_row[0] is not None else 0.0
+                    if max_connections > 0:
+                        memory_pct = min(100.0, (current_connections / max_connections) * 100.0)
+                except Exception:
+                    memory_pct = 0.0
+                cur.close()
+            except Exception:
+                uptime_text = "-"
+            db_conn.close()
+            return "Online", uptime_text, db_cpu, memory_pct
+        except Exception:
+            return "Offline", "-", 0.0, 0.0
+
+    def _login_status_mysql(conn):
+        try:
+            import mysql.connector
+            db_conn = mysql.connector.connect(
+                host=conn.host,
+                port=int(conn.port or 3306),
+                database=(conn.database or None),
+                user=(conn.username or None),
+                password=(conn.password or None),
+                connection_timeout=5,
+            )
+            db_conn.close()
+            return "Online"
+        except Exception:
+            return "Offline"
+
+    def _login_status_mongo(conn):
+        try:
+            from pymongo import MongoClient
+            protocol = str(conn.protocol or "mongodb://").strip() or "mongodb://"
+            host = str(conn.host or "").strip()
+            if not host:
+                return "Offline"
+            uri = protocol
+            if conn.username or conn.password:
+                user_enc = urllib.parse.quote_plus(conn.username or "")
+                pass_enc = urllib.parse.quote_plus(conn.password or "")
+                uri += f"{user_enc}:{pass_enc}@"
+            uri += host
+            if protocol == "mongodb://":
+                uri += f":{int(conn.port or 27017)}"
+            uri += "/"
+            if conn.database:
+                uri += urllib.parse.quote_plus(conn.database)
+            params = []
+            if conn.auth_source:
+                params.append(f"authSource={urllib.parse.quote_plus(conn.auth_source)}")
+            if params:
+                uri += "?" + "&".join(params)
+            timeout_ms = int(os.getenv("ACTMON_MONGO_SERVER_SELECTION_TIMEOUT_MS", "10000"))
+            connect_timeout_ms = int(os.getenv("ACTMON_MONGO_CONNECT_TIMEOUT_MS", "10000"))
+            socket_timeout_ms = int(os.getenv("ACTMON_MONGO_SOCKET_TIMEOUT_MS", "15000"))
+            if protocol == "mongodb+srv://" and "tls=" not in uri.lower():
+                uri += ("&" if "?" in uri else "?") + "tls=true"
+            client = MongoClient(
+                uri,
+                serverSelectionTimeoutMS=timeout_ms,
+                connectTimeoutMS=connect_timeout_ms,
+                socketTimeoutMS=socket_timeout_ms,
+                retryWrites=True,
+            )
+            client.admin.command("ping")
+            try:
+                client.close()
+            except Exception:
+                pass
+            return "Online"
+        except Exception:
+            return "Offline"
+
+    def _login_status_clickhouse(conn):
+        def _derive_metrics_from_pairs(pairs):
+            metrics = {str(k): float(v or 0.0) for k, v in (pairs or [])}
+            running_queries = float(metrics.get("Query") or 0.0)
+            memory_tracking = float(metrics.get("MemoryTracking") or 0.0)
+            os_memory_total = float(metrics.get("OSMemoryTotal") or 0.0)
+            max_threads = float(metrics.get("MaxThreads") or 0.0)
+            db_cpu_pct = 0.0
+            memory_pct = 0.0
+            if max_threads > 0:
+                db_cpu_pct = min(100.0, (running_queries / max_threads) * 100.0)
+            elif running_queries > 0:
+                db_cpu_pct = min(100.0, running_queries * 10.0)
+            if os_memory_total > 0:
+                memory_pct = min(100.0, (memory_tracking / os_memory_total) * 100.0)
+            return float(db_cpu_pct), float(memory_pct)
+
+        protocol = str(conn.protocol or "native").strip().lower()
+        preferred_port = int(conn.port or (8123 if protocol == "http" else 9000))
+        candidates = [(protocol, preferred_port)]
+        if protocol == "http":
+            candidates.append(("native", 9000))
+        else:
+            candidates.append(("http", 8123))
+
+        for mode, port in candidates:
+            try:
+                if mode == "http":
+                    import clickhouse_connect
+                    client = clickhouse_connect.get_client(
+                        host=conn.host,
+                        port=port,
+                        username=conn.username or "default",
+                        password=conn.password or "",
+                        database=conn.database or "default",
+                        connect_timeout=5,
+                        send_receive_timeout=10,
+                    )
+                    client.query("SELECT 1")
+                    pairs = []
+                    try:
+                        r1 = client.query("""
+                            SELECT metric, value
+                            FROM system.metrics
+                            WHERE metric IN ('Query')
+                        """)
+                        r2 = client.query("""
+                            SELECT metric, value
+                            FROM system.asynchronous_metrics
+                            WHERE metric IN ('MemoryTracking', 'OSMemoryTotal')
+                        """)
+                        r3 = client.query("""
+                            SELECT 'MaxThreads' AS metric, toFloat64(value) AS value
+                            FROM system.settings
+                            WHERE name='max_threads'
+                        """)
+                        pairs = (r1.result_rows or []) + (r2.result_rows or []) + (r3.result_rows or [])
+                    except Exception:
+                        pairs = []
+                    try:
+                        client.close()
+                    except Exception:
+                        pass
+                    db_cpu_pct, memory_pct = _derive_metrics_from_pairs(pairs)
+                    return "Online", db_cpu_pct, memory_pct
+
+                from clickhouse_driver import Client
+                client = Client(
+                    host=conn.host,
+                    port=port,
+                    user=conn.username or "default",
+                    password=conn.password or "",
+                    database=conn.database or "default",
+                    connect_timeout=5,
+                    send_receive_timeout=5,
+                )
+                client.execute("SELECT 1")
+                pairs = []
+                try:
+                    q1 = client.execute("""
+                        SELECT metric, value
+                        FROM system.metrics
+                        WHERE metric IN ('Query')
+                    """)
+                    q2 = client.execute("""
+                        SELECT metric, value
+                        FROM system.asynchronous_metrics
+                        WHERE metric IN ('MemoryTracking', 'OSMemoryTotal')
+                    """)
+                    q3 = client.execute("""
+                        SELECT 'MaxThreads' AS metric, toFloat64(value) AS value
+                        FROM system.settings
+                        WHERE name='max_threads'
+                    """)
+                    pairs = (q1 or []) + (q2 or []) + (q3 or [])
+                except Exception:
+                    pairs = []
+                try:
+                    client.disconnect()
+                except Exception:
+                    pass
+                db_cpu_pct, memory_pct = _derive_metrics_from_pairs(pairs)
+                return "Online", db_cpu_pct, memory_pct
+            except Exception:
+                continue
+        return "Offline", 0.0, 0.0
+
+    rows = []
+    requested_status = str(request.GET.get("status", "") or "").strip().lower()
+    if requested_status not in {"online", "offline"}:
+        requested_status = ""
+    requested_backup = str(request.GET.get("backup", "") or "").strip().lower()
+    if requested_backup not in {"missing"}:
+        requested_backup = ""
+    registered = str(request.GET.get("registered", "") or "").strip() == "1"
+
+    for conn in OracleConnection.objects.all().order_by("name"):
+        target = str(conn.service_name or conn.sid or "").strip() or "-"
+        rows.append({
+            "db_type": "Oracle",
+            "name": conn.name,
+            "host": conn.host,
+            "target": target,
+            "source": "Connection",
+            "status": _login_status_oracle(conn),
+            "uptime": "-",
+            "db_cpu": 0.0,
+            "memory": 0.0,
+            "open_url": f"/monitor/oracle/dashboard/{conn.id}/",
+        })
+
+    for conn in PostgresConnection.objects.all().order_by("name"):
+        pg_status, pg_uptime, pg_cpu, pg_memory = _login_status_postgres(conn)
+        rows.append({
+            "db_type": "PostgreSQL",
+            "name": conn.name,
+            "host": conn.host,
+            "target": conn.database or "postgres",
+            "source": "Connection",
+            "status": pg_status,
+            "uptime": pg_uptime,
+            "db_cpu": float(pg_cpu or 0.0),
+            "memory": float(pg_memory or 0.0),
+            "open_url": f"/monitor/postgres/dashboard/{conn.id}/",
+        })
+
+    for conn in MySQLConnection.objects.all().order_by("name"):
+        rows.append({
+            "db_type": "MySQL",
+            "name": conn.name,
+            "host": conn.host,
+            "target": conn.database or "-",
+            "source": "Connection",
+            "status": _login_status_mysql(conn),
+            "uptime": "-",
+            "db_cpu": 0.0,
+            "memory": 0.0,
+            "open_url": f"/monitor/mysql/dashboard/{conn.id}/",
+        })
+
+    for conn in ClickhouseConnection.objects.all().order_by("name"):
+        ch_status, ch_cpu, ch_memory = _login_status_clickhouse(conn)
+        rows.append({
+            "db_type": "ClickHouse",
+            "name": conn.name,
+            "host": conn.host,
+            "target": conn.database or "default",
+            "source": "Connection",
+            "status": ch_status,
+            "uptime": "-",
+            "db_cpu": float(ch_cpu or 0.0),
+            "memory": float(ch_memory or 0.0),
+            "open_url": f"/monitor/clickhouse/dashboard/{conn.id}/",
+        })
+
+    for conn in MongoConnection.objects.all().order_by("name"):
+        rows.append({
+            "db_type": "MongoDB",
+            "name": conn.name,
+            "host": conn.host,
+            "target": conn.database or "-",
+            "source": "Connection",
+            "status": _login_status_mongo(conn),
+            "uptime": "-",
+            "db_cpu": 0.0,
+            "memory": 0.0,
+            "open_url": f"/monitor/mongo/dashboard/{conn.id}/",
+        })
+
+    accessible_names = _accessible_agent_names_for_user(request.user)
+    now = timezone.now()
+    try:
+        online_window_sec = int(
+            getattr(settings, "DASHBOARD_ONLINE_WINDOW_SEC", 0)
+            or os.getenv("DASHBOARD_ONLINE_WINDOW_SEC", "120")
+        )
+    except Exception:
+        online_window_sec = 120
+    latest_metric_by_agent = {}
+    for metric in AgentMetric.objects.filter(agent_name__in=accessible_names).order_by("agent_name", "-timestamp"):
+        if metric.agent_name not in latest_metric_by_agent:
+            latest_metric_by_agent[metric.agent_name] = metric
+
+    oracle_backup_by_agent = {}
+    for snap in OracleDbSnapshot.objects.filter(agent_name__in=accessible_names).order_by("-timestamp"):
+        if snap.agent_name not in oracle_backup_by_agent:
+            oracle_backup_by_agent[snap.agent_name] = snap.backup_rman or {}
+
+    sql_backup_by_agent = {}
+    for snap in SqlServerDbSnapshot.objects.filter(agent_name__in=accessible_names).order_by("-timestamp"):
+        if snap.agent_name not in sql_backup_by_agent:
+            sql_backup_by_agent[snap.agent_name] = snap.backup_sqlserver or {}
+
+    for agent in Agent.objects.filter(agent_name__in=accessible_names).exclude(db_type="Other").order_by("db_type", "agent_name"):
+        hb = agent.last_heartbeat
+        metric = latest_metric_by_agent.get(agent.agent_name)
+        metric_ts = getattr(metric, "timestamp", None)
+        freshness_ts = hb
+        if metric_ts and (not freshness_ts or metric_ts > freshness_ts):
+            freshness_ts = metric_ts
+        is_online = bool(freshness_ts and (now - freshness_ts).total_seconds() <= max(online_window_sec, 60))
+        status = "Online" if is_online else "Offline"
+        db_cpu_val = float(getattr(metric, "db_cpu", 0) or 0)
+        memory_val = float(getattr(metric, "host_memory", 0) or 0)
+
+        backup_status = "Unknown"
+        has_backup = None
+        if str(agent.db_type or "") == "Oracle":
+            bk = oracle_backup_by_agent.get(agent.agent_name) or {}
+            bstatus = str(bk.get("last_backup_status") or "").strip().upper()
+            has_backup = bool(bk.get("last_backup_end") or bstatus in {"COMPLETED", "SUCCESS", "DONE"})
+            backup_status = "Available" if has_backup else "Missing"
+        elif str(agent.db_type or "") == "SQLServer":
+            bk = sql_backup_by_agent.get(agent.agent_name) or {}
+            bstatus = str(bk.get("last_backup_status") or "").strip().upper()
+            has_backup = bool(
+                bk.get("last_backup_end")
+                or bk.get("last_full_backup_time")
+                or bstatus in {"COMPLETED", "SUCCESS", "DONE"}
+            )
+            backup_status = "Available" if has_backup else "Missing"
+
+        rows.append({
+            "db_type": "SQL Server" if str(agent.db_type or "") == "SQLServer" else str(agent.db_type or "Database"),
+            "name": agent.agent_name,
+            "host": agent.hostname or agent.ip_address or "-",
+            "target": agent.environment or "-",
+            "source": "Agent",
+            "status": status,
+            "uptime": _format_uptime_days(int(agent.last_seen_uptime or 0)),
+            "db_cpu": db_cpu_val,
+            "memory": memory_val,
+            "has_backup": has_backup,
+            "backup_status": backup_status,
+            "open_url": f"/monitor/agent/{quote(str(agent.agent_name), safe='')}/",
+        })
+
+    rows.sort(key=lambda r: (r["db_type"], r["name"].lower()))
+
+    all_type_counts = defaultdict(int)
+    for row in rows:
+        all_type_counts[row["db_type"]] += 1
+
+    agent_rows = [r for r in rows if r.get("source") == "Agent"]
+    online_count = sum(1 for r in agent_rows if r.get("status") == "Online")
+    offline_count = sum(1 for r in agent_rows if r.get("status") == "Offline")
+    without_backup_count = sum(1 for r in agent_rows if r.get("backup_status") == "Missing")
+
+    filtered_rows = []
+    for row in rows:
+        if requested_status:
+            if str(row.get("status") or "").lower() != requested_status:
+                continue
+        if requested_backup == "missing":
+            if row.get("source") != "Agent" or row.get("backup_status") != "Missing":
+                continue
+        filtered_rows.append(row)
+
+    filtered_metric_rows = [
+        r for r in filtered_rows
+        if str(r.get("status") or "").lower() == "online"
+    ]
+    top_cpu_rows = sorted(filtered_metric_rows, key=lambda r: float(r.get("db_cpu") or 0.0), reverse=True)[:5]
+    top_memory_rows = sorted(filtered_metric_rows, key=lambda r: float(r.get("memory") or 0.0), reverse=True)[:5]
+
+    db_charts = {
+        "db_types": {
+            "labels": [x["db_type"] for x in sorted([{"db_type": k, "count": v} for k, v in all_type_counts.items()], key=lambda x: x["db_type"])],
+            "values": [x["count"] for x in sorted([{"db_type": k, "count": v} for k, v in all_type_counts.items()], key=lambda x: x["db_type"])],
+        },
+        "top_cpu": {
+            "labels": [r["name"] for r in top_cpu_rows],
+            "values": [float(r.get("db_cpu") or 0.0) for r in top_cpu_rows],
+        },
+        "top_memory": {
+            "labels": [r["name"] for r in top_memory_rows],
+            "values": [float(r.get("memory") or 0.0) for r in top_memory_rows],
+        },
+    }
+
+    context = {
+        "rows": filtered_rows,
+        "counts": sorted([{"db_type": k, "count": v} for k, v in all_type_counts.items()], key=lambda x: x["db_type"]),
+        "total_count": len(rows),
+        "online_count": online_count,
+        "offline_count": offline_count,
+        "without_backup_count": without_backup_count,
+        "selected_status": requested_status,
+        "selected_backup": requested_backup,
+        "top_cpu_rows": top_cpu_rows,
+        "top_memory_rows": top_memory_rows,
+        "db_charts": json.dumps(db_charts),
+        "registered": registered,
+    }
+    return render(request, "databases_overview.html", context)
 
 
 @login_required(login_url='login')
@@ -1939,7 +3756,13 @@ def agent_monitoring(request):
         "offline_count": 0,
         "error": "",
         "api_base_url": api_base_url,
+        "user_display_name": get_user_display_name(request.user),
+        "can_manage_users": (get_user_role(request.user) == "Admin"),
+        "agent_monitoring_critical_count": 0,
     }
+    requested_status = str(request.GET.get("status", "") or "").strip().lower()
+    if requested_status not in {"online", "offline"}:
+        requested_status = ""
 
     if not username or not password:
         context["error"] = (
@@ -2116,6 +3939,8 @@ def agent_monitoring(request):
             continue
 
         status = str(item.get("status", "") or "").strip().lower()
+        if requested_status and status != requested_status:
+            continue
         if status == "online":
             online_count += 1
         elif status == "offline":
@@ -2266,6 +4091,7 @@ def agent_monitoring(request):
             "severity_chart": severity_chart,
             "os_distribution": os_distribution,
             "last_refresh": timezone.now(),
+            "agent_monitoring_critical_count": critical_count,
         }
     )
     return render(request, "agent_monitoring.html", context)
@@ -3316,6 +5142,12 @@ def _azure_cost_scopes_for_account(account):
         n = _normalize_scope(s)
         if n:
             scopes.append(n)
+    # Prefer subscription scope early so billing-scope RBAC gaps do not block
+    # actual cost when subscription-level Cost Management access is available.
+    sub = str(account.azure_subscription_id or "").strip()
+    if sub:
+        sub_scope = f"/subscriptions/{sub}"
+        scopes.append(sub_scope)
     auto_discovered = _azure_discover_billing_scopes(account)
     for s in auto_discovered:
         n = _normalize_scope(s)
@@ -3324,11 +5156,6 @@ def _azure_cost_scopes_for_account(account):
     tenant_identifier_scope = _normalize_scope(getattr(account, "tenant_identifier", ""))
     if tenant_identifier_scope and tenant_identifier_scope.lower().startswith("/providers/microsoft.billing/"):
         scopes.append(tenant_identifier_scope)
-    sub = str(account.azure_subscription_id or "").strip()
-    if sub:
-        sub_scope = f"/subscriptions/{sub}"
-        if sub_scope not in scopes:
-            scopes.append(sub_scope)
     deduped = []
     seen = set()
     for s in scopes:
@@ -3808,6 +5635,8 @@ def azure_cloud_inventory(request):
 def azure_cloud_cost_dashboard(request):
     account_id = (request.GET.get("account_id") or "").strip()
     selected_region = (request.GET.get("region") or "").strip()
+    selected_group = (request.GET.get("group") or "").strip()
+    selected_service = (request.GET.get("service") or "").strip()
     auto_sync = (request.GET.get("auto_sync") or "").strip() == "1"
     accessible_ids = _accessible_cloud_account_ids_for_user(request.user, provider="Azure")
     account_id_int = int(account_id) if account_id.isdigit() else None
@@ -3922,6 +5751,25 @@ def azure_cloud_cost_dashboard(request):
         [{"name": k, "monthly_cost": v, "period_cost": v * period_factor} for k, v in by_group.items()],
         key=lambda x: x["monthly_cost"], reverse=True
     )[:30]
+    group_scope_rows = [
+        r for r in rows
+        if not selected_group or str(r["resource"].resource_group or "(no-resource-group)").lower() == selected_group.lower()
+    ]
+    group_service_map = defaultdict(float)
+    for row in group_scope_rows:
+        sname = str(row["resource"].service_name or "Unknown Service")
+        group_service_map[sname] += float(row.get("monthly_cost") or 0.0)
+    group_service_rows = sorted(
+        [{"name": k, "monthly_cost": v, "period_cost": v * period_factor} for k, v in group_service_map.items()],
+        key=lambda x: x["monthly_cost"], reverse=True
+    )
+    service_scope_rows = [
+        r for r in group_scope_rows
+        if not selected_service or str(r["resource"].service_name or "").lower() == selected_service.lower()
+    ]
+    service_scope_rows.sort(key=lambda x: float(x.get("monthly_cost") or 0.0), reverse=True)
+    selected_group_total_monthly = sum(float(r.get("monthly_cost") or 0.0) for r in group_scope_rows)
+    selected_group_total_period = selected_group_total_monthly * period_factor
 
     stopped_no_cost_rows = [r for r in rows if r["resource"].resource_type == "instance" and _is_stopped(r["resource"].lifecycle_state) and r["monthly_cost"] <= 0]
     stopped_billed_rows = [r for r in rows if r["resource"].resource_type == "instance" and _is_stopped(r["resource"].lifecycle_state) and r["monthly_cost"] > 0]
@@ -4344,6 +6192,8 @@ def azure_cloud_cost_dashboard(request):
         "selected_account_id": selected_account_id,
         "selected_account": selected_account,
         "selected_region": selected_region,
+        "selected_group": selected_group,
+        "selected_service": selected_service,
         "cost_period_key": cost_window["key"],
         "cost_period_label": cost_window["label"],
         "cost_days": cost_window["days"],
@@ -4354,6 +6204,11 @@ def azure_cloud_cost_dashboard(request):
         "top_regions": top_regions,
         "by_service_rows": by_service_rows,
         "by_group_rows": by_group_rows,
+        "group_service_rows": group_service_rows,
+        "selected_group_total_monthly": selected_group_total_monthly,
+        "selected_group_total_period": selected_group_total_period,
+        "group_scope_rows": group_scope_rows[:500],
+        "service_scope_rows": service_scope_rows[:500],
         "by_type": [{"name": k, "monthly_cost": v} for k, v in sorted(by_type.items())],
         "total_monthly": total_monthly,
         "annual_run_rate": total_monthly * 12.0,
@@ -4657,6 +6512,27 @@ def oracle_cloud_inventory(request):
         "sync_errors": sync_errors,
     }
     return render(request, "oracle_cloud_inventory.html", context)
+
+
+@login_required(login_url='login')
+@role_required(["Admin", "Operator", "Viewer"])
+def oracle_cloud_drilldown(request):
+    accessible_ids = _accessible_cloud_account_ids_for_user(request.user, provider="Oracle")
+    tenancies = (
+        OracleTenancy.objects
+        .select_related("cloud_account")
+        .prefetch_related("compartments")
+        .filter(cloud_account_id__in=accessible_ids)
+        .order_by("tenancy_name")
+    )
+    context = {
+        "tenancies": tenancies,
+        "counts": {
+            "tenancies": OracleTenancy.objects.filter(cloud_account_id__in=accessible_ids).count(),
+            "compartments": OracleCompartment.objects.filter(tenancy__cloud_account_id__in=accessible_ids).count(),
+        },
+    }
+    return render(request, "oracle_cloud_drilldown.html", context)
 
 
 def _estimate_oracle_resource_cost_monthly(resource):
@@ -5139,6 +7015,8 @@ def oracle_cloud_cost_dashboard(request):
         key=lambda x: x["monthly_cost"],
         reverse=True
     )[:20]
+    selected_tenancy_id = int(tenancy_id) if tenancy_id.isdigit() else None
+    selected_compartment_id = int(compartment_id) if compartment_id.isdigit() else None
     annual_run_rate = total_monthly * 12.0
     period_factor = float(cost_days) / 30.0
     period_total = total_monthly * period_factor
@@ -5152,6 +7030,26 @@ def oracle_cloud_cost_dashboard(request):
         t["period_cost"] = float(t["monthly_cost"]) * period_factor
     for c in top_compartments:
         c["period_cost"] = float(c["monthly_cost"]) * period_factor
+    selected_compartment_resource_rows = []
+    selected_compartment_type_rows = []
+    selected_compartment_total_monthly = 0.0
+    selected_compartment_total_period = 0.0
+    if selected_compartment_id:
+        selected_compartment_resource_rows = [
+            r for r in resource_rows
+            if int(getattr(r.get("resource"), "compartment_id", 0) or 0) == int(selected_compartment_id)
+        ]
+        selected_compartment_resource_rows.sort(key=lambda x: float(x.get("monthly_cost") or 0.0), reverse=True)
+        type_bucket = defaultdict(float)
+        for row in selected_compartment_resource_rows:
+            rtype = str(row["resource"].resource_type or "other")
+            type_bucket[rtype] += float(row.get("monthly_cost") or 0.0)
+            selected_compartment_total_monthly += float(row.get("monthly_cost") or 0.0)
+        selected_compartment_total_period = selected_compartment_total_monthly * period_factor
+        selected_compartment_type_rows = [
+            {"name": k, "monthly_cost": v, "period_cost": v * period_factor}
+            for k, v in sorted(type_bucket.items(), key=lambda kv: kv[1], reverse=True)
+        ]
     top_regions = sorted(
         [{"name": k, "monthly_cost": v, "period_cost": v * period_factor} for k, v in by_region.items()],
         key=lambda x: x["monthly_cost"],
@@ -5200,8 +7098,6 @@ def oracle_cloud_cost_dashboard(request):
 
     tenancies = OracleTenancy.objects.filter(cloud_account_id__in=accessible_ids).order_by("tenancy_name")
     compartments = OracleCompartment.objects.order_by("compartment_name")
-    selected_tenancy_id = int(tenancy_id) if tenancy_id.isdigit() else None
-    selected_compartment_id = int(compartment_id) if compartment_id.isdigit() else None
     selected_tenancy = OracleTenancy.objects.filter(id=selected_tenancy_id, cloud_account_id__in=accessible_ids).first() if selected_tenancy_id else None
     selected_compartment = OracleCompartment.objects.filter(id=selected_compartment_id).first() if selected_compartment_id else None
     if selected_tenancy_id:
@@ -5530,6 +7426,10 @@ def oracle_cloud_cost_dashboard(request):
         "running_zero_cost_rows": running_zero_cost_rows[:200],
         "top_tenancies": top_tenancies,
         "top_compartments": top_compartments,
+        "selected_compartment_resource_rows": selected_compartment_resource_rows[:300],
+        "selected_compartment_type_rows": selected_compartment_type_rows,
+        "selected_compartment_total_monthly": selected_compartment_total_monthly,
+        "selected_compartment_total_period": selected_compartment_total_period,
         "top_regions": top_regions,
         "by_type": [{"name": k, "monthly_cost": v} for k, v in sorted(by_type.items())],
         "savings_ideas": savings_ideas,
@@ -5650,7 +7550,10 @@ def _aws_auto_discover(account):
                             lifecycle_state=state,
                             shape_or_tier=str(inst.get("InstanceType") or ""),
                             size_gb=0,
-                            metadata={"platform": inst.get("Platform") or "linux"},
+                            metadata={
+                                "platform": inst.get("Platform") or "linux",
+                                "tags": inst.get("Tags") or [],
+                            },
                         )
                         counters["instances"] += 1
         except Exception:
@@ -5676,7 +7579,11 @@ def _aws_auto_discover(account):
                         lifecycle_state=state,
                         shape_or_tier=vtype,
                         size_gb=size_gb,
-                        metadata={"iops": vol.get("Iops"), "throughput": vol.get("Throughput")},
+                        metadata={
+                            "iops": vol.get("Iops"),
+                            "throughput": vol.get("Throughput"),
+                            "tags": vol.get("Tags") or [],
+                        },
                     )
                     counters["storage"] += 1
         except Exception:
@@ -5703,7 +7610,11 @@ def _aws_auto_discover(account):
                         lifecycle_state=status,
                         shape_or_tier=str(db.get("DBInstanceClass") or ""),
                         size_gb=storage_gb,
-                        metadata={"engine": db.get("Engine"), "multi_az": db.get("MultiAZ")},
+                        metadata={
+                            "engine": db.get("Engine"),
+                            "multi_az": db.get("MultiAZ"),
+                            "tags": db.get("TagList") or [],
+                        },
                     )
                     counters["database"] += 1
                 marker = resp.get("Marker")
@@ -6145,6 +8056,8 @@ def aws_cloud_inventory(request):
 def aws_cloud_cost_dashboard(request):
     account_id = (request.GET.get("account_id") or "").strip()
     selected_region = (request.GET.get("region") or "").strip()
+    selected_group = (request.GET.get("group") or "").strip()
+    selected_service = (request.GET.get("service") or "").strip()
     auto_sync = (request.GET.get("auto_sync") or "").strip() == "1"
     accessible_ids = _accessible_cloud_account_ids_for_user(request.user, provider="AWS")
     account_id_int = int(account_id) if account_id.isdigit() else None
@@ -6197,7 +8110,33 @@ def aws_cloud_cost_dashboard(request):
     by_region = defaultdict(float)
     by_type = defaultdict(float)
     by_service = defaultdict(float)
+    by_group = defaultdict(float)
     total_monthly = total_instance = total_storage = total_database = total_networking = total_object_storage = total_other = 0.0
+
+    def _group_label_for_resource(resource_obj):
+        meta = resource_obj.metadata if isinstance(resource_obj.metadata, dict) else {}
+        tags = meta.get("tags")
+        candidate = ""
+        if isinstance(tags, dict):
+            for key in ("Name", "name", "App", "app", "Application", "application", "Project", "project", "Environment", "environment"):
+                val = str(tags.get(key) or "").strip()
+                if val:
+                    candidate = f"{key}:{val}"
+                    break
+        elif isinstance(tags, list):
+            for item in tags:
+                if not isinstance(item, dict):
+                    continue
+                k = str(item.get("Key") or item.get("key") or "").strip()
+                v = str(item.get("Value") or item.get("value") or "").strip()
+                if k and v:
+                    candidate = f"{k}:{v}"
+                    break
+        if candidate:
+            return candidate
+        # Fallback to service bucket when explicit tags are not available.
+        svc = str(resource_obj.service_name or "").strip()
+        return svc if svc else "Untagged / Unclassified"
 
     for r in resources_qs:
         cost, source = _estimate_aws_resource_cost_monthly(r)
@@ -6205,6 +8144,7 @@ def aws_cloud_cost_dashboard(request):
         total_monthly += cost
         by_account[(r.cloud_account_id, r.cloud_account.account_name)] += cost
         by_region[r.region or "Unknown Region"] += cost
+        by_group[_group_label_for_resource(r)] += cost
         by_type[r.resource_type] += cost
         by_service[r.service_name or "Unknown Service"] += cost
         if r.resource_type == "instance":
@@ -6219,7 +8159,12 @@ def aws_cloud_cost_dashboard(request):
             total_object_storage += cost
         else:
             total_other += cost
-        rows.append({"resource": r, "monthly_cost": cost, "cost_source": source})
+        rows.append({
+            "resource": r,
+            "monthly_cost": cost,
+            "cost_source": source,
+            "group_label": _group_label_for_resource(r),
+        })
 
     def _matches(row_obj):
         res = row_obj["resource"]
@@ -6252,6 +8197,24 @@ def aws_cloud_cost_dashboard(request):
         [{"name": k, "monthly_cost": v, "period_cost": v * period_factor} for k, v in by_service.items()],
         key=lambda x: x["monthly_cost"], reverse=True
     )
+    by_group_rows = sorted(
+        [{"name": k, "monthly_cost": v, "period_cost": v * period_factor} for k, v in by_group.items()],
+        key=lambda x: x["monthly_cost"], reverse=True
+    )
+
+    group_scope_rows = [r for r in rows if not selected_group or str(r.get("group_label") or "").lower() == selected_group.lower()]
+    service_scope_source = group_scope_rows if selected_group else rows
+    service_scope_rows = [r for r in service_scope_source if not selected_service or str(r["resource"].service_name or "").lower() == selected_service.lower()]
+    group_service_map = defaultdict(float)
+    for row in service_scope_source:
+        sname = str(row["resource"].service_name or "Unknown Service")
+        group_service_map[sname] += float(row.get("monthly_cost") or 0.0)
+    group_service_rows = sorted(
+        [{"name": k, "monthly_cost": v, "period_cost": v * period_factor} for k, v in group_service_map.items()],
+        key=lambda x: x["monthly_cost"], reverse=True
+    )
+    selected_group_total_monthly = sum(float(r.get("monthly_cost") or 0.0) for r in group_scope_rows)
+    selected_group_total_period = selected_group_total_monthly * period_factor
 
     stopped_no_cost_rows = [r for r in rows if r["resource"].resource_type == "instance" and _is_stopped(r["resource"].lifecycle_state) and r["monthly_cost"] <= 0]
     stopped_billed_rows = [r for r in rows if r["resource"].resource_type == "instance" and _is_stopped(r["resource"].lifecycle_state) and r["monthly_cost"] > 0]
@@ -6445,6 +8408,8 @@ def aws_cloud_cost_dashboard(request):
         "selected_account_id": selected_account_id,
         "selected_account": selected_account,
         "selected_region": selected_region,
+        "selected_group": selected_group,
+        "selected_service": selected_service,
         "cost_period_key": cost_window["key"],
         "cost_period_label": cost_window["label"],
         "cost_days": cost_window["days"],
@@ -6454,6 +8419,12 @@ def aws_cloud_cost_dashboard(request):
         "top_accounts": top_accounts,
         "top_regions": top_regions,
         "by_service_rows": by_service_rows,
+        "by_group_rows": by_group_rows,
+        "group_service_rows": group_service_rows,
+        "selected_group_total_monthly": selected_group_total_monthly,
+        "selected_group_total_period": selected_group_total_period,
+        "group_scope_rows": group_scope_rows[:500],
+        "service_scope_rows": service_scope_rows[:500],
         "by_type": [{"name": k, "monthly_cost": v} for k, v in sorted(by_type.items())],
         "total_monthly": total_monthly,
         "annual_run_rate": annual_run_rate,
@@ -6841,7 +8812,16 @@ def agent_detail(request, agent_name):
     ).order_by('-timestamp')
     
     if not metrics.exists():
-        return render(request, 'agent_detail.html', {'error': 'No data found'})
+        return render(
+            request,
+            "agent_detail_empty.html",
+            {
+                "error": "No data found in selected time range.",
+                "agent_name": agent_name,
+                "hours": hours,
+                "time_options": [1, 6, 24, 7 * 24],
+            },
+        )
     
     # Statistics
     stats = metrics.aggregate(
@@ -8977,6 +10957,9 @@ def mongo_test_connection(request):
         return JsonResponse({'ok': False, 'message': 'Host is required.'})
 
     try:
+        timeout_ms = int(os.getenv("ACTMON_MONGO_SERVER_SELECTION_TIMEOUT_MS", "10000"))
+        connect_timeout_ms = int(os.getenv("ACTMON_MONGO_CONNECT_TIMEOUT_MS", "10000"))
+        socket_timeout_ms = int(os.getenv("ACTMON_MONGO_SOCKET_TIMEOUT_MS", "15000"))
         uri = protocol
         if username or password:
             user_enc = urllib.parse.quote_plus(username)
@@ -8994,10 +10977,18 @@ def mongo_test_connection(request):
         params = []
         if auth_source:
             params.append(f"authSource={urllib.parse.quote_plus(auth_source)}")
+        if protocol == 'mongodb+srv://':
+            params.append("tls=true")
         if params:
             uri += "?" + "&".join(params)
 
-        client = MongoClient(uri, serverSelectionTimeoutMS=2000)
+        client = MongoClient(
+            uri,
+            serverSelectionTimeoutMS=timeout_ms,
+            connectTimeoutMS=connect_timeout_ms,
+            socketTimeoutMS=socket_timeout_ms,
+            retryWrites=True,
+        )
         client.admin.command('ping')
         return JsonResponse({'ok': True, 'message': 'MongoDB connection successful.'})
     except Exception as e:
@@ -9071,7 +11062,18 @@ def mongo_dashboard_detail(request, connection_id):
         if params:
             uri += "?" + "&".join(params)
 
-        client = MongoClient(uri, serverSelectionTimeoutMS=2000)
+        timeout_ms = int(os.getenv("ACTMON_MONGO_SERVER_SELECTION_TIMEOUT_MS", "10000"))
+        connect_timeout_ms = int(os.getenv("ACTMON_MONGO_CONNECT_TIMEOUT_MS", "10000"))
+        socket_timeout_ms = int(os.getenv("ACTMON_MONGO_SOCKET_TIMEOUT_MS", "15000"))
+        if conn.protocol == 'mongodb+srv://' and "tls=" not in uri.lower():
+            uri += ("&" if "?" in uri else "?") + "tls=true"
+        client = MongoClient(
+            uri,
+            serverSelectionTimeoutMS=timeout_ms,
+            connectTimeoutMS=connect_timeout_ms,
+            socketTimeoutMS=socket_timeout_ms,
+            retryWrites=True,
+        )
         server_info = client.server_info()
         
         # Server status for uptime, connections, storage engine
@@ -9547,7 +11549,18 @@ def mongo_database_collections(request, connection_id, database_name):
         if params:
             uri += "?" + "&".join(params)
 
-        client = MongoClient(uri, serverSelectionTimeoutMS=2000)
+        timeout_ms = int(os.getenv("ACTMON_MONGO_SERVER_SELECTION_TIMEOUT_MS", "10000"))
+        connect_timeout_ms = int(os.getenv("ACTMON_MONGO_CONNECT_TIMEOUT_MS", "10000"))
+        socket_timeout_ms = int(os.getenv("ACTMON_MONGO_SOCKET_TIMEOUT_MS", "15000"))
+        if conn.protocol == 'mongodb+srv://' and "tls=" not in uri.lower():
+            uri += ("&" if "?" in uri else "?") + "tls=true"
+        client = MongoClient(
+            uri,
+            serverSelectionTimeoutMS=timeout_ms,
+            connectTimeoutMS=connect_timeout_ms,
+            socketTimeoutMS=socket_timeout_ms,
+            retryWrites=True,
+        )
         db = client[database_name]
         coll_names = db.list_collection_names()
         collections = []
@@ -9685,6 +11698,8 @@ def postgres_dashboard_detail(request, connection_id):
         'chart_data': '{}',
         'total_size_mb': 0,
         'total_size_gb': 0,
+        'ops_kpis': {},
+        'ops_status': {},
     }
 
     try:
@@ -9866,6 +11881,105 @@ def postgres_dashboard_detail(request, connection_id):
         except Exception:
             context['replication'] = None
 
+        # Operational KPIs
+        try:
+            ops = {}
+            cur.execute("""
+                SELECT count(*)
+                FROM pg_stat_activity
+                WHERE xact_start IS NOT NULL
+                  AND now() - xact_start > interval '5 minutes'
+            """)
+            ops['long_running_txn_count'] = int((cur.fetchone() or [0])[0] or 0)
+
+            cur.execute("""
+                SELECT count(*)
+                FROM pg_stat_activity
+                WHERE wait_event_type = 'Lock'
+            """)
+            ops['blocked_sessions'] = int((cur.fetchone() or [0])[0] or 0)
+
+            cur.execute("""
+                SELECT
+                  COALESCE(SUM(n_live_tup), 0) AS live_tup,
+                  COALESCE(SUM(n_dead_tup), 0) AS dead_tup
+                FROM pg_stat_user_tables
+            """)
+            row = cur.fetchone() or (0, 0)
+            live_tup = float(row[0] or 0.0)
+            dead_tup = float(row[1] or 0.0)
+            ops['live_tuples'] = int(live_tup)
+            ops['dead_tuples'] = int(dead_tup)
+            total_tup = live_tup + dead_tup
+            ops['dead_tuple_pct'] = round((dead_tup * 100.0 / total_tup), 2) if total_tup > 0 else 0.0
+
+            cur.execute("""
+                SELECT
+                  COALESCE(SUM(temp_files), 0) AS temp_files,
+                  COALESCE(SUM(temp_bytes), 0) AS temp_bytes
+                FROM pg_stat_database
+                WHERE datname = current_database()
+            """)
+            row = cur.fetchone() or (0, 0)
+            ops['temp_files'] = int(row[0] or 0)
+            ops['temp_bytes_mb'] = round(float(row[1] or 0) / (1024.0 * 1024.0), 2)
+
+            try:
+                cur.execute("""
+                    SELECT
+                      checkpoints_timed,
+                      checkpoints_req,
+                      buffers_checkpoint,
+                      buffers_backend_fsync
+                    FROM pg_stat_bgwriter
+                """)
+                row = cur.fetchone() or (0, 0, 0, 0)
+                ops['checkpoints_total'] = int((row[0] or 0) + (row[1] or 0))
+                ops['buffers_checkpoint'] = int(row[2] or 0)
+                ops['backend_fsync'] = int(row[3] or 0)
+            except Exception:
+                ops['checkpoints_total'] = 0
+                ops['buffers_checkpoint'] = 0
+                ops['backend_fsync'] = 0
+
+            try:
+                cur.execute("""
+                    SELECT COALESCE(MAX(EXTRACT(EPOCH FROM COALESCE(write_lag, flush_lag, replay_lag))), 0)
+                    FROM pg_stat_replication
+                """)
+                ops['replication_lag_seconds'] = round(float((cur.fetchone() or [0])[0] or 0.0), 2)
+            except Exception:
+                ops['replication_lag_seconds'] = None
+
+            context['ops_kpis'] = ops
+            status = {}
+
+            def _sev(value, warn, crit):
+                try:
+                    v = float(value or 0)
+                except Exception:
+                    v = 0.0
+                if v >= crit:
+                    return 'critical'
+                if v >= warn:
+                    return 'warning'
+                return 'healthy'
+
+            status['blocked_sessions'] = _sev(ops.get('blocked_sessions'), 1, 5)
+            status['long_running_txn_count'] = _sev(ops.get('long_running_txn_count'), 1, 5)
+            status['dead_tuple_pct'] = _sev(ops.get('dead_tuple_pct'), 10, 20)
+            status['temp_bytes_mb'] = _sev(ops.get('temp_bytes_mb'), 256, 1024)
+            status['backend_fsync'] = _sev(ops.get('backend_fsync'), 1, 25)
+            repl_lag = ops.get('replication_lag_seconds')
+            if repl_lag is None:
+                status['replication_lag_seconds'] = 'na'
+            else:
+                status['replication_lag_seconds'] = _sev(repl_lag, 60, 300)
+            context['ops_status'] = status
+        except Exception:
+            context['ops_kpis'] = {}
+            context['ops_status'] = {}
+
         # Health summary
         context['health_summary'] = {
             'uptime': context.get('uptime_str'),
@@ -9904,6 +12018,16 @@ def postgres_dashboard_detail(request, connection_id):
                     tup.get('tup_inserted') or 0,
                     tup.get('tup_updated') or 0,
                     tup.get('tup_deleted') or 0,
+                ],
+            }
+            ops = context.get('ops_kpis') or {}
+            chart_dict['ops'] = {
+                'labels': ['Blocked', 'Long TX', 'Dead Tuple %', 'Temp MB'],
+                'values': [
+                    ops.get('blocked_sessions') or 0,
+                    ops.get('long_running_txn_count') or 0,
+                    ops.get('dead_tuple_pct') or 0,
+                    ops.get('temp_bytes_mb') or 0,
                 ],
             }
             context['chart_data'] = json.dumps(chart_dict)
@@ -10098,12 +12222,12 @@ def clickhouse_dashboard_detail(request, connection_id):
         'total_size_gb': 0,
     }
 
-    def _execute_queries_native(ch_conn):
+    def _execute_queries_native(ch_conn, port_override=None):
         from clickhouse_driver import Client
 
         client = Client(
             host=ch_conn.host,
-            port=ch_conn.port or 9000,
+            port=port_override or ch_conn.port or 9000,
             user=ch_conn.username or 'default',
             password=ch_conn.password or '',
             database=ch_conn.database or 'default',
@@ -10116,12 +12240,12 @@ def clickhouse_dashboard_detail(request, connection_id):
 
         return client, q
 
-    def _execute_queries_http(ch_conn):
+    def _execute_queries_http(ch_conn, port_override=None):
         import clickhouse_connect
 
         client = clickhouse_connect.get_client(
             host=ch_conn.host,
-            port=ch_conn.port or 8123,
+            port=port_override or ch_conn.port or 8123,
             username=ch_conn.username or 'default',
             password=ch_conn.password or '',
             database=ch_conn.database or 'default',
@@ -10136,11 +12260,33 @@ def clickhouse_dashboard_detail(request, connection_id):
         return client, q
 
     try:
-        # Build client based on protocol
-        if conn.protocol == 'http':
-            client, q = _execute_queries_http(conn)
+        # Build client based on protocol with fallback to avoid false-offline
+        protocol = str(conn.protocol or "native").strip().lower()
+        preferred_port = int(conn.port or (8123 if protocol == "http" else 9000))
+        candidates = [(protocol, preferred_port)]
+        if protocol == "http":
+            candidates.append(("native", 9000))
         else:
-            client, q = _execute_queries_native(conn)
+            candidates.append(("http", 8123))
+
+        client = None
+        q = None
+        last_ex = None
+        for mode, prt in candidates:
+            try:
+                if mode == "http":
+                    client, q = _execute_queries_http(conn, port_override=prt)
+                else:
+                    client, q = _execute_queries_native(conn, port_override=prt)
+                q("SELECT 1")
+                break
+            except Exception as ex:
+                last_ex = ex
+                client = None
+                q = None
+                continue
+        if q is None:
+            raise Exception(last_ex or "Unable to connect to ClickHouse with configured protocol/port.")
 
         # Version
         try:

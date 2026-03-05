@@ -8,22 +8,24 @@
     <style>
         @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@500&display=swap');
         :root {
-            --bg: #f0f5fb;
+            --bg: #f2f5fb;
             --bg-soft: #f7fafd;
             --card: #ffffff;
-            --text: #122033;
-            --muted: #5f7187;
-            --line: #d9e4f0;
-            --brand: #0e466f;
-            --brand-2: #117e7d;
-            --brand-postgres: #336791;
+            --text: #15263c;
+            --muted: #667a95;
+            --line: #d9e1ef;
+            --brand: #2458d6;
+            --brand-2: #1f46ac;
+            --brand-postgres: #2458d6;
             --bad: #d93f36;
+            --ok: #159b59;
+            --warn: #d18e17;
             --shadow: 0 8px 20px rgba(16, 41, 69, 0.08);
         }
         body { margin: 0; font-family: 'Space Grotesk', sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
         body.dark { --bg: #0b1220; --bg-soft: #0f1a2b; --card: #121d33; --text: #dce8fb; --muted: #98abc7; --line: #243754; --brand: #2a7baa; --brand-2: #23b3a4; --shadow: 0 12px 26px rgba(0,0,0,0.35); }
         .header {
-            background: linear-gradient(120deg, var(--brand-postgres), var(--brand-2));
+            background: linear-gradient(120deg, var(--brand-2), var(--brand-postgres));
             color: #fff;
             padding: 12px 20px;
             display: flex;
@@ -34,14 +36,14 @@
         }
         .header a { color: #fff; text-decoration: none; font-weight: 700; border: 1px solid rgba(255,255,255,.45); padding: 5px 8px; border-radius: 7px; font-size: 11px; }
         .header a:hover { background: rgba(255,255,255,.16); }
-        .container { max-width: 1200px; margin: 24px auto; padding: 0 16px 24px; }
-        .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 20px; margin-bottom: 20px; }
-        .panel-title { margin: 0 0 16px 0; color: var(--brand); font-size: 18px; }
+        .container { width: calc(100vw - 28px); max-width: 100%; margin: 10px auto; padding: 0 8px 14px; }
+        .panel { background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); padding: 14px; margin-bottom: 12px; }
+        .panel-title { margin: 0 0 10px 0; color: #5c6e8a; font-size: 12px; text-transform: uppercase; letter-spacing: .3px; }
         .error-message { background: #fee2e2; color: #991b1b; border-left: 4px solid var(--bad); padding: 12px 16px; border-radius: 8px; margin-bottom: 20px; font-weight: 700; }
-        .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-bottom: 16px; }
-        .stat { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; border-left: 4px solid var(--brand-postgres); }
-        .stat .k { font-size: 11px; color: var(--muted); text-transform: uppercase; font-weight: 700; }
-        .stat .v { margin-top: 6px; font-size: 18px; font-weight: 700; }
+        .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 8px; }
+        .stat { background: #f9fbff; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+        .stat .k { font-size: 10px; color: var(--muted); text-transform: uppercase; font-weight: 700; }
+        .stat .v { margin-top: 4px; font-size: 17px; font-weight: 700; }
         .data-table-container { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 16px; }
         table { width: 100%; border-collapse: collapse; }
         th, td { padding: 10px 14px; border-bottom: 1px solid var(--line); font-size: 13px; text-align: left; }
@@ -51,22 +53,30 @@
         .numeric { text-align: right; font-family: 'JetBrains Mono', monospace; }
         .btn-connect { display: inline-block; padding: 6px 14px; border-radius: 8px; background: linear-gradient(120deg, var(--brand-postgres), var(--brand-2)); color: #fff; font-weight: 700; font-size: 12px; text-decoration: none; border: none; cursor: pointer; }
         .btn-connect:hover { opacity: 0.9; }
-        .chart-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
+        .chart-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+        @media (max-width: 1200px) { .chart-grid { grid-template-columns: repeat(2, 1fr); } }
         @media (max-width: 900px) { .chart-grid { grid-template-columns: 1fr; } }
-        .chart-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+        .chart-card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px; height: 290px; overflow: hidden; }
         .chart-card .chart-title { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 10px; text-transform: uppercase; }
-        .chart-card canvas { max-height: 200px; width: 100% !important; }
+        .chart-card canvas { width: 100% !important; height: 230px !important; max-height: 230px !important; }
         .metrics-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
         @media (max-width: 900px) { .metrics-grid { grid-template-columns: 1fr; } }
-        .diag-stat { display: inline-block; margin-right: 16px; margin-bottom: 8px; }
+        .diag-stat { display: inline-block; margin-right: 12px; margin-bottom: 8px; }
         .diag-stat .k { font-size: 11px; color: var(--muted); text-transform: uppercase; }
         .diag-stat .v { font-size: 15px; font-weight: 700; font-family: 'JetBrains Mono', monospace; }
+        .chip { display:inline-block; margin-left:6px; padding:2px 7px; border-radius:999px; font-size:10px; font-weight:700; vertical-align:middle; }
+        .chip.healthy { background:#e6f6ee; color:#0f9354; }
+        .chip.warning { background:#fff4df; color:#9b6800; }
+        .chip.critical { background:#fde9e7; color:#b5312b; }
+        .chip.na { background:#eef2ff; color:#425a8b; }
         .data-table-container.scrollable { max-height: 280px; overflow-y: auto; }
     </style>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    {% include 'shared/theme_overrides.html' %}
 </head>
 
-<body>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
     <div class="header">
         <div>
             <h1 style="margin:0; font-size:20px;">ActMon - Postgres Connect</h1>
@@ -85,10 +95,6 @@
         {% if success_msg %}
         <div class="error-message" style="background:#d1fae5; color:#065f46; border-left-color: var(--brand-postgres);">{{ success_msg }}</div>
         {% endif %}
-
-        <div style="margin-bottom:20px;">
-            <a href="{% url 'postgres_dashboard' %}" class="btn-connect">&larr; Back to Connections</a>
-        </div>
 
         {% if not error and health_summary %}
         <!-- 1. Health Summary -->
@@ -117,7 +123,20 @@
             </div>
         </div>
 
-        <!-- 2. Databases Overview -->
+        <!-- 2. Charts -->
+        <div class="panel">
+            <h2 class="panel-title">Charts &amp; Metrics</h2>
+            <div class="chart-grid">
+                <div class="chart-card"><div class="chart-title">Connections usage %</div><canvas id="chartConnPct"></canvas></div>
+                <div class="chart-card"><div class="chart-title">Cache hit %</div><canvas id="chartCachePct"></canvas></div>
+                <div class="chart-card"><div class="chart-title">Transactions</div><canvas id="chartTx"></canvas></div>
+                <div class="chart-card"><div class="chart-title">Tuples</div><canvas id="chartTuples"></canvas></div>
+                <div class="chart-card"><div class="chart-title">Database size (MB)</div><canvas id="chartDbSizes"></canvas></div>
+                <div class="chart-card"><div class="chart-title">Operational Risk Mix</div><canvas id="chartOps"></canvas></div>
+            </div>
+        </div>
+
+        <!-- 3. Databases Overview -->
         <div class="panel">
             <h2 class="panel-title">Databases Overview</h2>
             <div class="data-table-container">
@@ -139,18 +158,6 @@
                         {% endfor %}
                     </tbody>
                 </table>
-            </div>
-        </div>
-
-        <!-- 3. Charts -->
-        <div class="panel">
-            <h2 class="panel-title">Charts &amp; Metrics</h2>
-            <div class="chart-grid">
-                <div class="chart-card"><div class="chart-title">Connections usage %</div><canvas id="chartConnPct"></canvas></div>
-                <div class="chart-card"><div class="chart-title">Cache hit %</div><canvas id="chartCachePct"></canvas></div>
-                <div class="chart-card"><div class="chart-title">Transactions</div><canvas id="chartTx"></canvas></div>
-                <div class="chart-card"><div class="chart-title">Tuples</div><canvas id="chartTuples"></canvas></div>
-                <div class="chart-card"><div class="chart-title">Database size (MB)</div><canvas id="chartDbSizes"></canvas></div>
             </div>
         </div>
 
@@ -199,6 +206,20 @@
             {% for name, val in settings.items %}
             <div class="diag-stat"><span class="k">{{ name }}</span><br><span class="v">{{ val.0 }}{% if val.1 %} {{ val.1 }}{% endif %}</span></div>
             {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if ops_kpis %}
+        <div class="panel">
+            <h2 class="panel-title">Operational KPIs</h2>
+            <div class="diag-stat"><span class="k">Blocked Sessions</span><br><span class="v">{{ ops_kpis.blocked_sessions|default_if_none:"0" }}</span><span class="chip {{ ops_status.blocked_sessions|default:'na' }}">{{ ops_status.blocked_sessions|default:'na'|upper }}</span></div>
+            <div class="diag-stat"><span class="k">Long Running TX (&gt;5m)</span><br><span class="v">{{ ops_kpis.long_running_txn_count|default_if_none:"0" }}</span><span class="chip {{ ops_status.long_running_txn_count|default:'na' }}">{{ ops_status.long_running_txn_count|default:'na'|upper }}</span></div>
+            <div class="diag-stat"><span class="k">Dead Tuple %</span><br><span class="v">{{ ops_kpis.dead_tuple_pct|default_if_none:"0" }}</span><span class="chip {{ ops_status.dead_tuple_pct|default:'na' }}">{{ ops_status.dead_tuple_pct|default:'na'|upper }}</span></div>
+            <div class="diag-stat"><span class="k">Dead Tuples</span><br><span class="v">{{ ops_kpis.dead_tuples|default_if_none:"0" }}</span></div>
+            <div class="diag-stat"><span class="k">Temp Files</span><br><span class="v">{{ ops_kpis.temp_files|default_if_none:"0" }}</span></div>
+            <div class="diag-stat"><span class="k">Temp MB</span><br><span class="v">{{ ops_kpis.temp_bytes_mb|default_if_none:"0" }}</span><span class="chip {{ ops_status.temp_bytes_mb|default:'na' }}">{{ ops_status.temp_bytes_mb|default:'na'|upper }}</span></div>
+            <div class="diag-stat"><span class="k">Checkpoints</span><br><span class="v">{{ ops_kpis.checkpoints_total|default_if_none:"0" }}</span></div>
+            <div class="diag-stat"><span class="k">Replication Lag (s)</span><br><span class="v">{{ ops_kpis.replication_lag_seconds|default_if_none:"NA" }}</span><span class="chip {{ ops_status.replication_lag_seconds|default:'na' }}">{{ ops_status.replication_lag_seconds|default:'na'|upper }}</span></div>
         </div>
         {% endif %}
 
@@ -288,42 +309,68 @@
             var chartData = {{ chart_data|safe }};
             var brand = '#336791';
             var brand2 = '#117e7d';
+            Chart.defaults.animation = { duration: 850, easing: 'easeOutQuart' };
+            Chart.defaults.plugins.legend.labels.usePointStyle = true;
+            Chart.defaults.plugins.legend.labels.boxWidth = 8;
+            Chart.defaults.elements.bar.borderRadius = 6;
+            function gradient(ctx, top, bottom){
+                var g = ctx.createLinearGradient(0, 0, 0, 240);
+                g.addColorStop(0, top);
+                g.addColorStop(1, bottom);
+                return g;
+            }
             if (chartData.connection_pct != null) {
+                var connCtx = document.getElementById('chartConnPct').getContext('2d');
                 new Chart(document.getElementById('chartConnPct'), {
                     type: 'doughnut',
-                    data: { labels: ['Used','Free'], datasets: [{ data: [chartData.connection_pct, 100 - chartData.connection_pct], backgroundColor: [brand, 'rgba(0,0,0,0.06)'], borderWidth: 0 }] },
+                    data: { labels: ['Used','Free'], datasets: [{ data: [chartData.connection_pct, 100 - chartData.connection_pct], backgroundColor: [gradient(connCtx, 'rgba(51,103,145,0.95)', 'rgba(51,103,145,0.55)'), 'rgba(160,173,191,0.28)'], borderWidth: 0, hoverOffset: 8 }] },
                     options: { responsive: true, maintainAspectRatio: true, cutout: '70%', plugins: { legend: { position: 'bottom' } } }
                 });
             }
             if (chartData.cache_pct != null) {
+                var cacheCtx = document.getElementById('chartCachePct').getContext('2d');
                 new Chart(document.getElementById('chartCachePct'), {
                     type: 'doughnut',
-                    data: { labels: ['Hit','Miss'], datasets: [{ data: [chartData.cache_pct, 100 - chartData.cache_pct], backgroundColor: [brand2, 'rgba(0,0,0,0.06)'], borderWidth: 0 }] },
+                    data: { labels: ['Hit','Miss'], datasets: [{ data: [chartData.cache_pct, 100 - chartData.cache_pct], backgroundColor: [gradient(cacheCtx, 'rgba(17,126,125,0.95)', 'rgba(17,126,125,0.55)'), 'rgba(160,173,191,0.28)'], borderWidth: 0, hoverOffset: 8 }] },
                     options: { responsive: true, maintainAspectRatio: true, cutout: '70%', plugins: { legend: { position: 'bottom' } } }
                 });
             }
             if (chartData.transactions && chartData.transactions.values && chartData.transactions.values.some(function(v){ return v > 0; })) {
+                var txCtx = document.getElementById('chartTx').getContext('2d');
                 new Chart(document.getElementById('chartTx'), {
                     type: 'bar',
-                    data: { labels: chartData.transactions.labels, datasets: [{ label: 'Count', data: chartData.transactions.values, backgroundColor: [brand, brand2] }] },
-                    options: { responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } }
+                    data: { labels: chartData.transactions.labels, datasets: [{ label: 'Count', data: chartData.transactions.values, backgroundColor: [gradient(txCtx, 'rgba(51,103,145,0.95)', 'rgba(51,103,145,0.45)'), gradient(txCtx, 'rgba(17,126,125,0.95)', 'rgba(17,126,125,0.45)')] }] },
+                    options: { responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, grid: { color: 'rgba(148,163,184,0.18)' } }, x: { grid: { display: false } } } }
                 });
             }
             if (chartData.tuples && chartData.tuples.values && chartData.tuples.values.some(function(v){ return v > 0; })) {
+                var tupCtx = document.getElementById('chartTuples').getContext('2d');
                 new Chart(document.getElementById('chartTuples'), {
                     type: 'bar',
-                    data: { labels: chartData.tuples.labels, datasets: [{ label: 'Count', data: chartData.tuples.values, backgroundColor: [brand, brand2, '#0e466f', '#5f7187', '#c98a09'] }] },
-                    options: { indexAxis: 'y', responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true } } }
+                    data: { labels: chartData.tuples.labels, datasets: [{ label: 'Count', data: chartData.tuples.values, backgroundColor: [gradient(tupCtx, 'rgba(51,103,145,0.95)', 'rgba(51,103,145,0.45)'), gradient(tupCtx, 'rgba(17,126,125,0.95)', 'rgba(17,126,125,0.45)'), '#0e466f', '#5f7187', '#c98a09'] }] },
+                    options: { indexAxis: 'y', responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true, grid: { color: 'rgba(148,163,184,0.18)' } }, y: { grid: { display: false } } } }
                 });
             }
             if (chartData.db_sizes && chartData.db_sizes.length > 0) {
+                var sizeCtx = document.getElementById('chartDbSizes').getContext('2d');
                 new Chart(document.getElementById('chartDbSizes'), {
                     type: 'bar',
                     data: {
                         labels: chartData.db_sizes.map(function(d){ return d.name; }),
-                        datasets: [{ label: 'Size (MB)', data: chartData.db_sizes.map(function(d){ return d.size_mb; }), backgroundColor: brand }]
+                        datasets: [{ label: 'Size (MB)', data: chartData.db_sizes.map(function(d){ return d.size_mb; }), backgroundColor: gradient(sizeCtx, 'rgba(51,103,145,0.95)', 'rgba(51,103,145,0.45)') }]
                     },
-                    options: { indexAxis: 'y', responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true } } }
+                    options: { indexAxis: 'y', responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true, grid: { color: 'rgba(148,163,184,0.18)' } }, y: { grid: { display: false } } } }
+                });
+            }
+            if (chartData.ops && chartData.ops.values && chartData.ops.values.some(function(v){ return Number(v || 0) > 0; })) {
+                var opsCtx = document.getElementById('chartOps').getContext('2d');
+                new Chart(document.getElementById('chartOps'), {
+                    type: 'bar',
+                    data: {
+                        labels: chartData.ops.labels || [],
+                        datasets: [{ label: 'Value', data: chartData.ops.values || [], backgroundColor: ['#d93f36','#c98a09',gradient(opsCtx, 'rgba(17,126,125,0.95)', 'rgba(17,126,125,0.45)'),gradient(opsCtx, 'rgba(51,103,145,0.95)', 'rgba(51,103,145,0.45)')] }]
+                    },
+                    options: { responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, grid: { color: 'rgba(148,163,184,0.18)' } }, x: { grid: { display: false } } } }
                 });
             }
         })();
@@ -334,3 +381,6 @@
 </body>
 
 </html>
+
+
+

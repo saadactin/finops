@@ -1,1087 +1,312 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ActMon - Agent Overview</title>
-    <style>
-        @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@500&display=swap');
-
-        :root {
-            --bg: #f0f5fb;
-            --bg-soft: #f7fafd;
-            --card: #ffffff;
-            --text: #122033;
-            --muted: #5f7187;
-            --line: #d9e4f0;
-            --brand: #0e466f;
-            --brand-2: #117e7d;
-            --ok: #0f9f5a;
-            --bad: #d93f36;
-            --warn: #c98a09;
-            --shadow: 0 8px 20px rgba(16, 41, 69, 0.08);
-        }
-
-        body {
-            margin: 0;
-            font-family: 'Space Grotesk', sans-serif;
-            background:
-                radial-gradient(circle at 8% 8%, #d9eaf9 0, transparent 35%),
-                radial-gradient(circle at 88% 20%, #d4f2ef 0, transparent 32%),
-                var(--bg);
-            color: var(--text);
-        }
-
-        body.dark {
-            --bg: #0b1220;
-            --bg-soft: #0f1a2b;
-            --card: #121d33;
-            --text: #dce8fb;
-            --muted: #98abc7;
-            --line: #243754;
-            --brand: #2a7baa;
-            --brand-2: #23b3a4;
-            --shadow: 0 12px 26px rgba(0, 0, 0, 0.35);
-        }
-
-        .header {
-            background: linear-gradient(120deg, var(--brand), var(--brand-2));
-            color: #fff;
-            padding: 12px 20px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-            box-shadow: var(--shadow);
-        }
-
-        .header-links {
-            display: flex;
-            gap: 6px;
-            flex-wrap: wrap;
-            justify-content: flex-end;
-        }
-
-        .header h1 {
-            margin: 0;
-            font-size: 20px;
-            letter-spacing: 0.15px;
-        }
-
-        .header .meta {
-            font-size: 11px;
-            color: rgba(238, 250, 255, 0.9);
-        }
-
-        .header a {
-            color: #fff;
-            text-decoration: none;
-            font-weight: 700;
-            border: 1px solid rgba(255, 255, 255, .45);
-            padding: 5px 8px;
-            border-radius: 7px;
-            font-size: 11px;
-            line-height: 1.1;
-            transition: all .2s ease;
-        }
-
-        .header a:hover {
-            background: rgba(255, 255, 255, .16);
-            transform: translateY(-1px);
-        }
-
-        .alert-badge {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            min-width: 16px;
-            height: 16px;
-            margin-left: 6px;
-            padding: 0 5px;
-            border-radius: 999px;
-            background: #dc2626;
-            color: #fff;
-            font-size: 10px;
-            font-weight: 800;
-            line-height: 1;
-            vertical-align: middle;
-        }
-
-        .header .dropdown {
-            position: relative;
-        }
-
-        .header .dropdown-toggle {
-            background: transparent;
-            color: #fff;
-            border: 1px solid rgba(255, 255, 255, .45);
-            padding: 5px 8px;
-            border-radius: 7px;
-            font-size: 11px;
-            line-height: 1.1;
-            font-weight: 700;
-            cursor: pointer;
-            transition: all .2s ease;
-        }
-
-        .header .dropdown-toggle:hover {
-            background: rgba(255, 255, 255, .16);
-            transform: translateY(-1px);
-        }
-
-        .header .dropdown-menu {
-            position: absolute;
-            right: 0;
-            top: 100%;
-            margin-top: 2px;
-            min-width: 170px;
-            background: rgba(15, 23, 42, 0.98);
-            border-radius: 10px;
-            box-shadow: 0 16px 40px rgba(15, 23, 42, 0.8);
-            padding: 6px 0;
-            display: none;
-            z-index: 100;
-        }
-        .header .dropdown.open .dropdown-menu {
-            display: block;
-        }
-
-        .header .dropdown-menu a {
-            display: block;
-            width: 100%;
-            border-radius: 0;
-            border: none;
-            font-weight: 500;
-            font-size: 11px;
-            text-align: left;
-            padding: 6px 12px;
-        }
-
-        .header .dropdown-menu a:hover {
-            background: rgba(148, 163, 184, 0.18);
-            transform: none;
-        }
-
-        .header .dropdown:hover .dropdown-menu,
-        .header .dropdown.open .dropdown-menu {
-            display: block;
-        }
-
-        .container {
-            max-width: 1600px;
-            margin: 18px auto;
-            padding: 0 16px 24px;
-        }
-
-        .filters {
-            background: var(--card);
-            border: 1px solid var(--line);
-            border-radius: 12px;
-            padding: 14px;
-            box-shadow: var(--shadow);
-            display: flex;
-            gap: 12px;
-            align-items: center;
-            flex-wrap: wrap;
-            margin-bottom: 14px;
-        }
-
-        .filters label {
-            font-size: 11px;
-            font-weight: 700;
-            color: var(--muted);
-            text-transform: uppercase;
-            letter-spacing: 0.4px;
-        }
-
-        .filters select,
-        .filters button {
-            padding: 8px 10px;
-            border: 1px solid var(--line);
-            border-radius: 8px;
-            background: var(--bg-soft);
-            color: var(--text);
-            font-family: 'Space Grotesk', sans-serif;
-            font-size: 12px;
-        }
-
-        .filters button {
-            background: linear-gradient(120deg, var(--brand), var(--brand-2));
-            color: #fff;
-            border: 0;
-            font-weight: 700;
-            padding: 8px 14px;
-        }
-
-        .stats {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-            gap: 10px;
-            margin-bottom: 14px;
-        }
-
-        .stat {
-            background: var(--card);
-            border: 1px solid var(--line);
-            border-radius: 12px;
-            padding: 12px;
-            box-shadow: var(--shadow);
-            animation: rise .25s ease;
-        }
-
-        .stat-link {
-            text-decoration: none;
-            color: inherit;
-            display: block;
-        }
-
-        .stat.clickable {
-            cursor: pointer;
-            transition: transform .16s ease, box-shadow .16s ease;
-        }
-
-        .stat.clickable:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 10px 22px rgba(16, 41, 69, 0.15);
-        }
-
-        @keyframes rise {
-            from {
-                opacity: .8;
-                transform: translateY(4px);
-            }
-
-            to {
-                opacity: 1;
-                transform: translateY(0);
-            }
-        }
-
-        .stat .k {
-            font-size: 11px;
-            text-transform: uppercase;
-            color: var(--muted);
-            letter-spacing: .4px;
-        }
-
-        .stat .v {
-            margin-top: 6px;
-            font-size: 28px;
-            font-weight: 700;
-            color: var(--brand);
-            line-height: 1;
-        }
-
-        .stat.online {
-            border-left: 4px solid var(--ok);
-        }
-
-        .stat.offline {
-            border-left: 4px solid var(--bad);
-        }
-
-        .stat.healthy {
-            border-left: 4px solid var(--ok);
-        }
-
-        .stat.warning {
-            border-left: 4px solid var(--warn);
-        }
-
-        .stat.critical {
-            border-left: 4px solid var(--bad);
-        }
-
-        .stat .v.online {
-            color: var(--ok);
-        }
-
-        .stat .v.offline {
-            color: var(--bad);
-        }
-
-        .stat .v.healthy {
-            color: var(--ok);
-        }
-
-        .stat .v.warning {
-            color: var(--warn);
-        }
-
-        .stat .v.critical {
-            color: var(--bad);
-        }
-
-        .panel {
-            background: var(--card);
-            border: 1px solid var(--line);
-            border-radius: 12px;
-            box-shadow: var(--shadow);
-            overflow: auto;
-        }
-
-        .platform-nav {
-            background: var(--card);
-            border: 1px solid var(--line);
-            border-radius: 12px;
-            box-shadow: var(--shadow);
-            padding: 14px;
-            margin-bottom: 14px;
-        }
-
-        .nav-head {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 10px;
-            margin-bottom: 10px;
-        }
-
-        .nav-head h2 {
-            margin: 0;
-            color: var(--brand);
-            font-size: 18px;
-        }
-
-        .nav-sub {
-            font-size: 12px;
-            color: var(--muted);
-        }
-
-        .nav-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 10px;
-        }
-
-        .nav-card {
-            border: 1px solid var(--line);
-            border-radius: 10px;
-            background: var(--bg-soft);
-            padding: 10px;
-            min-width: 0;
-        }
-
-        .nav-card h3 {
-            margin: 0 0 8px 0;
-            color: var(--brand);
-            font-size: 14px;
-        }
-
-        .cloud-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-            gap: 10px;
-            margin-top: 8px;
-        }
-
-        .cloud-tile {
-            border: 1px solid var(--line);
-            border-radius: 10px;
-            background: var(--card);
-            padding: 10px;
-            position: relative;
-        }
-
-        .cloud-tile.oracle {
-            border-left: 4px solid #d73a49;
-        }
-
-        .cloud-tile.azure {
-            border-left: 4px solid #0078d4;
-        }
-
-        .cloud-tile.aws {
-            border-left: 4px solid #ff9900;
-        }
-
-        .cloud-title {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 8px;
-        }
-
-        .cloud-id {
-            display: inline-flex;
-            align-items: center;
-            gap: 7px;
-        }
-
-        .cloud-logo {
-            width: 14px;
-            height: 14px;
-            object-fit: contain;
-            display: inline-block;
-            vertical-align: middle;
-        }
-
-        .cloud-dot {
-            width: 10px;
-            height: 10px;
-            border-radius: 50%;
-            display: inline-block;
-        }
-
-        .cloud-dot.oracle {
-            background: #d73a49;
-        }
-
-        .cloud-dot.azure {
-            background: #0078d4;
-        }
-
-        .cloud-dot.aws {
-            background: #ff9900;
-        }
-
-        .cloud-name {
-            font-size: 14px;
-            font-weight: 700;
-            color: var(--brand);
-        }
-
-        .cloud-actions {
-            display: flex;
-            gap: 6px;
-            flex-wrap: wrap;
-        }
-
-        .cloud-actions a {
-            text-decoration: none;
-            font-size: 11px;
-            font-weight: 700;
-            color: var(--brand);
-            background: color-mix(in srgb, var(--brand) 9%, #fff);
-            border: 1px solid var(--line);
-            border-radius: 999px;
-            padding: 4px 8px;
-        }
-
-        .cloud-actions a:hover {
-            text-decoration: none;
-            background: color-mix(in srgb, var(--brand) 16%, #fff);
-        }
-
-        .nav-mini-list {
-            margin: 0;
-            padding-left: 16px;
-            color: var(--muted);
-            font-size: 12px;
-            line-height: 1.7;
-        }
-
-        .nav-tree {
-            margin: 0;
-            padding-left: 18px;
-            color: var(--muted);
-            font-size: 12px;
-            line-height: 1.8;
-        }
-
-        .nav-tree a {
-            color: color-mix(in srgb, var(--brand) 75%, #2563eb);
-            text-decoration: none;
-            font-weight: 700;
-        }
-
-        .nav-tree a:hover {
-            text-decoration: underline;
-        }
-
-        .nav-kpi {
-            display: flex;
-            gap: 8px;
-            flex-wrap: wrap;
-            margin-top: 6px;
-        }
-
-        .nav-pill {
-            border: 1px solid var(--line);
-            border-radius: 999px;
-            padding: 3px 9px;
-            font-size: 11px;
-            color: var(--text);
-            background: var(--card);
-        }
-
-        table {
-            width: 100%;
-            border-collapse: collapse;
-        }
-
-        th,
-        td {
-            padding: 11px 10px;
-            border-bottom: 1px solid var(--line);
-            font-size: 12px;
-            text-align: left;
-        }
-
-        th {
-            background: color-mix(in srgb, var(--card) 70%, #d7ebf9);
-            color: var(--muted);
-            position: sticky;
-            top: 0;
-            z-index: 1;
-            text-transform: uppercase;
-            letter-spacing: .45px;
-            font-size: 11px;
-        }
-
-        tr:hover {
-            background: color-mix(in srgb, var(--bg-soft) 80%, #ffffff);
-        }
-
-        .status {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            font-weight: 700;
-        }
-
-        .dot {
-            width: 10px;
-            height: 10px;
-            border-radius: 50%;
-            display: inline-block;
-            box-shadow: 0 0 0 3px rgba(0, 0, 0, .05);
-        }
-
-        .dot.online {
-            background: var(--ok);
-        }
-
-        .dot.offline {
-            background: var(--bad);
-        }
-
-        .badge {
-            padding: 3px 8px;
-            border-radius: 999px;
-            font-size: 11px;
-            font-weight: 700;
-        }
-
-        .badge.prod {
-            background: #fee2e2;
-            color: #991b1b;
-        }
-
-        .badge.uat {
-            background: #fef3c7;
-            color: #92400e;
-        }
-
-        .badge.dev {
-            background: #dbeafe;
-            color: #1e3a8a;
-        }
-
-        .agent-link {
-            color: color-mix(in srgb, var(--brand) 80%, #2563eb);
-            text-decoration: none;
-            font-weight: 700;
-        }
-
-        .agent-link:hover {
-            text-decoration: underline;
-        }
-
-        .small {
-            color: var(--muted);
-            font-size: 11px;
-        }
-
-        .offline-duration {
-            font-family: 'JetBrains Mono', monospace;
-        }
-
-        .infra-board {
-            background: var(--card);
-            border: 1px solid var(--line);
-            border-radius: 12px;
-            box-shadow: var(--shadow);
-            padding: 12px;
-            margin-bottom: 14px;
-        }
-
-        .infra-head {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 10px;
-            margin-bottom: 10px;
-        }
-
-        .infra-head h3 {
-            margin: 0;
-            color: var(--brand);
-            font-size: 16px;
-        }
-
-        .infra-count {
-            font-size: 11px;
-            color: var(--muted);
-            border: 1px solid var(--line);
-            border-radius: 999px;
-            padding: 4px 9px;
-            background: var(--bg-soft);
-        }
-
-        .infra-list {
-            display: grid;
-            gap: 8px;
-        }
-
-        .infra-item {
-            border: 1px solid var(--line);
-            border-radius: 10px;
-            background: var(--bg-soft);
-            overflow: hidden;
-        }
-
-        .infra-item summary {
-            cursor: pointer;
-            list-style: none;
-            padding: 10px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 10px;
-            font-size: 12px;
-            font-weight: 700;
-        }
-
-        .infra-item summary::-webkit-details-marker {
-            display: none;
-        }
-
-        .infra-meta {
-            display: inline-flex;
-            gap: 7px;
-            align-items: center;
-            flex-wrap: wrap;
-        }
-
-        .infra-chip {
-            font-size: 10px;
-            border: 1px solid var(--line);
-            border-radius: 999px;
-            padding: 2px 7px;
-            background: var(--card);
-            color: var(--muted);
-        }
-
-        .infra-chip.issue {
-            color: #9a3412;
-            background: #ffedd5;
-            border-color: #fed7aa;
-        }
-
-        .infra-grid {
-            display: grid;
-            grid-template-columns: repeat(3, minmax(180px, 1fr));
-            gap: 8px;
-            padding: 0 10px 10px;
-        }
-
-        .infra-col {
-            border: 1px solid var(--line);
-            border-radius: 8px;
-            background: var(--card);
-            padding: 8px;
-        }
-
-        .infra-col h4 {
-            margin: 0 0 6px 0;
-            font-size: 11px;
-            text-transform: uppercase;
-            letter-spacing: .4px;
-            color: var(--muted);
-        }
-
-        .infra-col ul {
-            margin: 0;
-            padding-left: 14px;
-            font-size: 12px;
-            color: var(--text);
-            line-height: 1.55;
-        }
-
-        .infra-col a {
-            color: color-mix(in srgb, var(--brand) 80%, #2563eb);
-            text-decoration: none;
-            font-weight: 700;
-            margin-left: 6px;
-            font-size: 11px;
-        }
-
-        .infra-col a:hover {
-            text-decoration: underline;
-        }
-
-        .infra-registered {
-            color: var(--ok);
-            font-size: 11px;
-            font-weight: 700;
-            margin-left: 6px;
-        }
-
-        @media (max-width: 980px) {
-            .infra-grid {
-                grid-template-columns: 1fr;
-            }
-        }
-
-        @media (max-width: 768px) {
-            .header {
-                padding: 10px 12px;
-            }
-
-            .header h1 {
-                font-size: 18px;
-            }
-
-            .container {
-                padding: 0 10px 16px;
-            }
-
-            .filters {
-                gap: 8px;
-            }
-        }
-    </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ActMon Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&display=swap');
+    :root{
+      --bg:#f2f5fb;--card:#ffffff;--line:#d9e1ef;--text:#15263c;--muted:#667a95;
+      --brand:#2458d6;--brand2:#1f46ac;--ok:#159b59;--bad:#d4473f;--warn:#d18e17;
+      --side:#eef2fb;
+    }
+    *{box-sizing:border-box}
+    body{margin:0;font-family:'Space Grotesk',sans-serif;background:var(--bg);color:var(--text)}
+    .app{display:grid;grid-template-columns:150px minmax(0,1fr);min-height:100vh;transition:grid-template-columns .2s ease}
+    .app.nav-collapsed{grid-template-columns:0 minmax(0,1fr)}
+    .side{background:var(--side);border-right:1px solid var(--line);padding:6px;overflow:hidden;transition:opacity .2s ease,padding .2s ease,border-color .2s ease}
+    .app.nav-collapsed .side{opacity:0;padding:0;border-color:transparent}
+    .sec{margin-bottom:6px}
+    .sec h4{margin:4px 6px;font-size:10px;text-transform:uppercase;color:#8090aa}
+    .item{display:block;padding:5px 7px;border-radius:7px;text-decoration:none;color:#4a5a75;font-size:11px}
+    .item.on,.item:hover{background:#dfe7ff;color:var(--brand2)}
+
+    .main{min-width:0;display:flex;flex-direction:column}
+    .topbar{display:flex;justify-content:flex-start;align-items:center;gap:6px;padding:5px 8px;background:linear-gradient(120deg,var(--brand2),#1f7f9f);color:#fff}
+    .topbar .title{font-size:13px;font-weight:700;line-height:1.1}
+    .topbar .meta{font-size:10px;opacity:.9}
+    .nav-icon{width:24px;height:24px;border:1px solid #ffffff70;border-radius:6px;background:transparent;color:#fff;display:flex;align-items:center;justify-content:center;font-size:14px;cursor:pointer}
+
+    .content{padding:6px;display:grid;gap:6px;min-width:0}
+    .filters{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:6px;display:flex;gap:5px;flex-wrap:wrap;align-items:center}
+    .filters label{font-size:10px;color:var(--muted);text-transform:uppercase;font-weight:700}
+    .filters select,.filters button{border:1px solid var(--line);border-radius:7px;padding:5px 7px;background:#f8fbff;font-size:11px;font-family:inherit}
+    .filters button{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:700}
+
+    .g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+    .g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+    .card{background:var(--card);border:1px solid var(--line);border-radius:9px;overflow:hidden}
+    .head{padding:6px 8px;border-bottom:1px solid var(--line);font-size:11px;font-weight:700;color:#5c6e8a;text-transform:uppercase}
+    .sub{font-size:10px;color:var(--muted);text-transform:none;margin-left:4px;font-weight:500}
+    .body{padding:6px;display:grid;gap:5px;min-width:0}
+    .mini{display:grid;grid-template-columns:repeat(3,minmax(85px,1fr));gap:6px}
+    .mk{border:1px solid var(--line);border-radius:7px;padding:6px;background:#f9fbff}
+    .mk .k{font-size:9px;color:var(--muted);text-transform:uppercase}
+    .mk .v{font-size:18px;font-weight:700;line-height:1;margin-top:3px}
+    .mk .v a{text-decoration:none;color:inherit}
+    .mk .v a:hover{text-decoration:underline}
+    .ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+
+    .chart{height:145px;min-width:0}
+    .chart.pie-wrap{
+      height:120px;
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      padding:0;
+    }
+    .chart.pie-wrap canvas{
+      max-width:170px !important;
+      max-height:110px !important;
+    }
+    .split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+    .cloud-body{display:grid;grid-template-columns:220px minmax(0,1fr);gap:6px;align-items:stretch}
+    .cloud-panel{border:1px solid var(--line);border-radius:7px;background:#f9fbff;padding:4px}
+    .cloud-panel .chart.pie-wrap{height:106px}
+    .cloud-panel .chart.pie-wrap canvas{max-width:145px !important;max-height:95px !important}
+    .cloud-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+    .cloud-tile{border:1px solid var(--line);border-radius:8px;padding:6px;background:#fff;display:grid;gap:4px;min-width:0}
+    .cloud-name{font-size:10px;color:#4f6281;text-transform:uppercase;font-weight:700}
+    .cloud-name a{color:#4f6281;text-decoration:none}
+    .cloud-name a:hover{color:var(--brand2);text-decoration:underline}
+    .cloud-stats{display:flex;justify-content:space-between;gap:6px;font-size:10px;color:var(--muted)}
+    .cloud-stats b{color:var(--text);font-size:12px}
+    .cloud-cost{font-size:14px;font-weight:700;color:#1f46ac;line-height:1}
+    .cloud-cost a{color:#1f46ac;text-decoration:none}
+    .cloud-cost a:hover{text-decoration:underline}
+    .scroll{max-height:150px;overflow:auto;border:1px solid var(--line);border-radius:7px;min-width:0}
+    table{width:100%;border-collapse:collapse;table-layout:fixed}
+    th,td{padding:5px 6px;border-bottom:1px solid var(--line);font-size:11px;text-align:left;overflow-wrap:anywhere;line-height:1.2}
+    th{position:sticky;top:0;background:#f6f9ff;color:var(--muted);font-size:9px;text-transform:uppercase}
+    .pill{display:inline-block;padding:2px 6px;border-radius:999px;font-size:9px;font-weight:700}
+    .pill.ok{background:#e6f6ee;color:#0f9354}.pill.bad{background:#fde9e7;color:#b5312b}.pill.warn{background:#fff4df;color:#9b6800}
+    .link{color:var(--brand2);text-decoration:none;font-weight:700}
+
+    @media (max-width:1440px){.app{grid-template-columns:130px minmax(0,1fr)}}
+    @media (max-width:1280px){.g3{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    @media (max-width:1100px){.app{grid-template-columns:1fr}.side{display:none}}
+    @media (max-width:900px){.g2,.g3,.split,.cloud-body,.cloud-grid{grid-template-columns:1fr}.chart{height:180px}.scroll{max-height:220px}}
+  </style>
 </head>
-
 <body>
+  <div class="app">
+    <aside class="side">
+      <div class="sec">
+        <h4>Overview</h4>
+        <a class="item on" href="/monitor/dashboard/">Dashboard</a>
+        <a class="item" href="/monitor/agent-monitoring/">Agent Monitoring</a>
+        <a class="item" href="/monitor/databases/">Databases</a>
+        <a class="item" href="/monitor/issues/">Issue Analysis</a>
+        <a class="item" href="/monitor/root-cause/">Root Cause</a>
+      </div>
+      <div class="sec">
+        <h4>Infrastructure</h4>
+        <a class="item" href="/monitor/infra/instances/">Registered Instances</a>
+        <a class="item" href="/monitor/infra/register-target/">Register Target</a>
+      </div>
+      <div class="sec">
+        <h4>Cloud</h4>
+        <a class="item" href="/monitor/cloud/oracle/">Oracle</a>
+        <a class="item" href="/monitor/cloud/azure/">Azure</a>
+        <a class="item" href="/monitor/cloud/aws/">AWS</a>
+        <a class="item" href="/monitor/notifications/">Notifications</a>
+      </div>
+      {% if can_manage_users %}
+      <div class="sec"><a class="item" href="{% url 'user_management' %}">User Management</a></div>
+      {% endif %}
+    </aside>
 
-
-
-    <div class="header">
+    <main class="main">
+      <div class="topbar">
+        <button type="button" id="navToggle" class="nav-icon" title="Toggle sidebar">☰</button>
         <div>
-            <h1>ActMon - Agent Overview</h1>
-            <div class="meta">Auto-refresh every 30 seconds | Logged in as {{ user_display_name }}</div>
+          <div class="title">ActMon Dashboard</div>
+          <div class="meta">{{ user_display_name }} | Last {{ hours }}h</div>
         </div>
-        <div class="header-links">
-            <a href="/monitor/ml/dashboard/" style="margin-right:8px;">🔮 ML Predictions</a>
-            <a href="/monitor/infra/register-target/" style="margin-right:8px;">Infra Register</a>
-            <a href="{% url 'agent_monitoring' %}" style="margin-right:8px;">
-                Agent Monitoring
-                {% if agent_monitoring_critical_count > 0 %}
-                <span class="alert-badge">{{ agent_monitoring_critical_count }}</span>
-                {% endif %}
-            </a>
-            <div class="dropdown" id="databases-dropdown" style="margin-right:8px;">
-                <button type="button" class="dropdown-toggle" id="databases-dropdown-btn" aria-expanded="false" aria-haspopup="true">Databases ▾</button>
-                <div class="dropdown-menu">
-                    <a href="{% url 'sqlserver_dashboard' %}">SQL Server Dashboard</a>
-                    <a href="{% url 'mongo_dashboard' %}">Mongo Dashboard</a>
-                    <a href="{% url 'postgres_dashboard' %}">Postgres Dashboard</a>
-                    <a href="{% url 'clickhouse_dashboard' %}">ClickHouse Dashboard</a>
-                    <a href="{% url 'mysql_dashboard' %}">MySQL Dashboard</a>
-                    <a href="{% url 'oracle_dashboard' %}">Oracle Dashboard</a>
-                </div>
-            </div>
-            <a href="{% url 'notifications' %}" style="margin-right:8px;">Notifications</a>
-            {% if can_manage_users %}
-            <a href="{% url 'user_management' %}" style="margin-right:8px;">User Management</a>
-            {% endif %}
-            <a href="#" onclick="toggleTheme();return false;" style="margin-right:8px;">Theme</a>
-            <a href="{% url 'logout' %}">Logout</a>
-        </div>
-    </div>
+      </div>
 
-    <div class="container">
-        {% if show_no_instance_access_message %}
-        <div class="panel" style="padding:10px; margin-bottom:12px;">
-            <strong>No instance access assigned.</strong>
-            Ask Admin to assign instances for your user in Admin -> Users -> User instance access.
-        </div>
-        {% elif show_no_agent_data_message %}
-        <div class="panel" style="padding:10px; margin-bottom:12px;">
-            <strong>No agents available for current selection.</strong>
-            Try removing filters or run discovery/register agents.
-        </div>
-        {% endif %}
-
+      <div class="content">
         <form class="filters" method="get">
-            <label>Environment</label>
-            <select name="environment">
-                <option value="">All</option>
-                {% for env in environment_options %}
-                <option value="{{ env }}" {% if env == selected_environment %}selected{% endif %}>{{ env }}</option>
-                {% endfor %}
-            </select>
-
-            <label>Operating System</label>
-            <select name="os_type">
-                <option value="">All</option>
-                {% for os in os_type_options %}
-                <option value="{{ os }}" {% if os == selected_os_type %}selected{% endif %}>{{ os }}</option>
-                {% endfor %}
-            </select>
-
-            <label>Status</label>
-            <select name="status">
-                <option value="">All</option>
-                <option value="online" {% if selected_status == 'online' %}selected{% endif %}>Online</option>
-                <option value="offline" {% if selected_status == 'offline' %}selected{% endif %}>Offline</option>
-            </select>
-
-            <label>Instance Type</label>
-            <select name="instance_type">
-                <option value="">All</option>
-                {% for it in instance_type_options %}
-                <option value="{{ it }}" {% if it == selected_instance_type %}selected{% endif %}>{{ it }}</option>
-                {% endfor %}
-            </select>
-
-            <label>Time Range</label>
-            <select name="hours">
-                {% for opt in time_options %}
-                <option value="{{ opt }}" {% if opt == hours %}selected{% endif %}>
-                    {% if opt == 1 %}Last Hour{% elif opt == 6 %}Last 6 Hours{% elif opt == 24 %}Last 24 Hours{% elif
-                    opt == 168 %}Last 7 Days{% endif %}
-                </option>
-                {% endfor %}
-            </select>
-
-            <button type="submit">Apply</button>
+          <label>Env</label><select name="environment"><option value="">All</option>{% for env in environment_options %}<option value="{{ env }}" {% if env == selected_environment %}selected{% endif %}>{{ env }}</option>{% endfor %}</select>
+          <label>OS</label><select name="os_type"><option value="">All</option>{% for os in os_type_options %}<option value="{{ os }}" {% if os == selected_os_type %}selected{% endif %}>{{ os }}</option>{% endfor %}</select>
+          <label>Status</label><select name="status"><option value="">All</option><option value="online" {% if selected_status == 'online' %}selected{% endif %}>Online</option><option value="offline" {% if selected_status == 'offline' %}selected{% endif %}>Offline</option></select>
+          <label>Type</label><select name="instance_type"><option value="">All</option>{% for it in instance_type_options %}<option value="{{ it }}" {% if it == selected_instance_type %}selected{% endif %}>{{ it }}</option>{% endfor %}</select>
+          <label>Time</label><select name="hours">{% for opt in time_options %}<option value="{{ opt }}" {% if opt == hours %}selected{% endif %}>{{ opt }}h</option>{% endfor %}</select>
+          <button type="submit">Apply</button>
         </form>
 
-        <div class="stats">
-            <div class="stat">
-                <div class="k">Registered Agents</div>
-                <div class="v">{{ agent_overview|length }}</div>
+        <div class="g2">
+          <section class="card">
+            <div class="head">1. Host Overview <span class="sub">Registered host status</span></div>
+            <div class="body">
+              <div class="mini">
+                <div class="mk"><div class="k">Hosts</div><div class="v"><a href="/monitor/agent-monitoring/">{{ total_agents|default:0 }}</a></div></div>
+                <div class="mk"><div class="k">Online</div><div class="v ok"><a href="/monitor/agent-monitoring/?status=online">{{ online_count|default:0 }}</a></div></div>
+                <div class="mk"><div class="k">Offline</div><div class="v bad"><a href="/monitor/agent-monitoring/?status=offline">{{ offline_count|default:0 }}</a></div></div>
+              </div>
+              <div class="chart pie-wrap"><canvas id="hostStatusChart"></canvas></div>
+              <div class="scroll">
+                <table>
+                  <thead><tr><th>Host</th><th>Status</th><th>Action</th></tr></thead>
+                  <tbody>
+                    {% for row in host_overview_rows %}
+                    <tr>
+                      <td><a class="link" href="{{ row.action_url }}">{{ row.agent_name }}</a></td>
+                      <td>
+                        {% if row.is_online %}
+                        <a class="pill ok" href="/monitor/agent-monitoring/?status=online">Online</a>
+                        {% else %}
+                        <a class="pill bad" href="/monitor/agent-monitoring/?status=offline">Offline</a>
+                        {% endif %}
+                      </td>
+                      <td><a class="link" href="{{ row.action_url }}">Open</a></td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="3">No hosts available.</td></tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
             </div>
-            <div class="stat online">
-                <div class="k">Online</div>
-                <div class="v online">{{ online_count }}</div>
+          </section>
+
+          <section class="card">
+            <div class="head">2. Database Overview <span class="sub">Count, status and problematic instances</span></div>
+            <div class="body">
+              <div class="mini">
+                <div class="mk"><div class="k">Databases</div><div class="v"><a href="/monitor/databases/">{{ db_total_count|default:0 }}</a></div></div>
+                <div class="mk"><div class="k">Online</div><div class="v ok"><a href="/monitor/databases/?status=online">{{ db_online_count|default:0 }}</a></div></div>
+                <div class="mk"><div class="k">Offline</div><div class="v bad"><a href="/monitor/databases/?status=offline">{{ db_offline_count|default:0 }}</a></div></div>
+              </div>
+              <div class="chart pie-wrap"><canvas id="dbTypeStatusChart"></canvas></div>
+              <div class="scroll">
+                <table>
+                  <thead><tr><th>Database</th><th>Type</th><th>Status</th><th>CPU %</th><th>Memory %</th></tr></thead>
+                  <tbody>
+                    {% for row in top_problematic_db_instances %}
+                    <tr>
+                      <td><a class="link" href="{{ row.action_url|default:'#' }}">{{ row.db_name }}</a></td>
+                      <td>{{ row.db_type }}</td>
+                      <td>{% if row.status == 'Online' %}<span class="pill ok">Online</span>{% else %}<span class="pill bad">Offline</span>{% endif %}</td>
+                      <td>{{ row.db_cpu|default:0|floatformat:2 }}</td>
+                      <td>{{ row.memory|default:0|floatformat:2 }}</td>
+                    </tr>
+                    {% empty %}<tr><td colspan="5">No database data available.</td></tr>{% endfor %}
+                  </tbody>
+                </table>
+              </div>
             </div>
-            <div class="stat offline">
-                <div class="k">Offline</div>
-                <div class="v offline">{{ offline_count }}</div>
-            </div>
-            <a class="stat-link"
-                href="{% url 'status_breakdown' 'healthy' %}?hours={{ hours }}{% if selected_environment %}&environment={{ selected_environment|urlencode }}{% endif %}{% if selected_os_type %}&os_type={{ selected_os_type|urlencode }}{% endif %}{% if selected_status %}&agent_status={{ selected_status|urlencode }}{% endif %}{% if selected_instance_type %}&instance_type={{ selected_instance_type|urlencode }}{% endif %}">
-                <div class="stat clickable healthy">
-                    <div class="k">Healthy (Click)</div>
-                    <div class="v healthy">{{ health_counts.healthy }}</div>
-                </div>
-            </a>
-            <a class="stat-link"
-                href="{% url 'status_breakdown' 'warning' %}?hours={{ hours }}{% if selected_environment %}&environment={{ selected_environment|urlencode }}{% endif %}{% if selected_os_type %}&os_type={{ selected_os_type|urlencode }}{% endif %}{% if selected_status %}&agent_status={{ selected_status|urlencode }}{% endif %}{% if selected_instance_type %}&instance_type={{ selected_instance_type|urlencode }}{% endif %}">
-                <div class="stat clickable warning">
-                    <div class="k">Warning (Click)</div>
-                    <div class="v warning">{{ health_counts.warning }}</div>
-                </div>
-            </a>
-            <a class="stat-link"
-                href="{% url 'status_breakdown' 'critical' %}?hours={{ hours }}{% if selected_environment %}&environment={{ selected_environment|urlencode }}{% endif %}{% if selected_os_type %}&os_type={{ selected_os_type|urlencode }}{% endif %}{% if selected_status %}&agent_status={{ selected_status|urlencode }}{% endif %}{% if selected_instance_type %}&instance_type={{ selected_instance_type|urlencode }}{% endif %}">
-                <div class="stat clickable critical">
-                    <div class="k">Critical (Click)</div>
-                    <div class="v critical">{{ health_counts.critical }}</div>
-                </div>
-            </a>
+          </section>
         </div>
 
-        <div class="platform-nav">
-            <div class="nav-head">
-                <h2>Platform Navigator</h2>
-                <div class="nav-sub">Navigation to separate pages</div>
+        <section class="card">
+          <div class="head">3. Cloud Registrations & Cost <span class="sub">Oracle tenancies + Azure/AWS accounts + estimated monthly cost (USD)</span></div>
+          <div class="body cloud-body">
+            <div class="cloud-panel">
+              <div class="chart pie-wrap"><canvas id="cloudCostPieChart"></canvas></div>
+              {% if cloud_cost_chart_note %}
+              <div style="font-size:10px;color:#64748b;padding:0 4px 4px;">{{ cloud_cost_chart_note }}</div>
+              {% endif %}
             </div>
-            <div class="nav-grid">
-                <div class="nav-card">
-                    <h3>Infra Drilldown</h3>
-                    <div class="small" style="margin-bottom:8px;">
-                        Registered Targets {{ registered_target_count }} |
-                        <a href="/monitor/infra/instances/">View Full Instance List</a>
-                    </div>
-                    <div class="panel">
-                        <table style="min-width: 860px;">
-                            <thead>
-                                <tr>
-                                    <th>Instance Name</th>
-                                    <th>Status</th>
-                                    <th>Issues Identified</th>
-                                    <th>Application</th>
-                                    <th>Database</th>
-                                    <th>Other Services</th>
-                                    <th>Action</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {% for infra in infra_agents %}
-                                <tr>
-                                    <td><a class="agent-link"
-                                            href="{% url 'infra_instance_detail' infra.agent_name %}">{{
-                                            infra.agent_name }}</a></td>
-                                    <td>
-                                        {% if infra.is_online %}
-                                        <span class="status"><span class="dot online"></span>Online</span>
-                                        {% else %}
-                                        <span class="status"><span class="dot offline"></span>Offline</span>
-                                        {% endif %}
-                                    </td>
-                                    <td>{{ infra.issue_count }}</td>
-                                    <td>{{ infra.application_count }}</td>
-                                    <td>{{ infra.database_count }}</td>
-                                    <td>{{ infra.service_count }}</td>
-                                    <td>
-                                        <a class="agent-link"
-                                            href="{% url 'infra_instance_detail' infra.agent_name %}">Open</a> |
-                                        <a class="agent-link"
-                                            href="/monitor/dashboard/?infra_action=remove&infra_agent={{ infra.agent_name|urlencode }}">Remove</a>
-                                    </td>
-                                </tr>
-                                {% empty %}
-                                <tr>
-                                    <td colspan="7" class="small">No infra instances available for current filter.</td>
-                                </tr>
-                                {% endfor %}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-
-                <div class="nav-card">
-                    <h3>FINOPS</h3>
-                    <div class="panel">
-                        <table style="min-width: 760px;">
-                            <thead>
-                                <tr>
-                                    <th>Cloud Instance</th>
-                                    <th>Name</th>
-                                    <th>Accounts</th>
-                                    <th>Resources</th>
-                                    <th>Action</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {% for row in finops_rows %}
-                                <tr>
-                                    <td>{{ row.provider }}</td>
-                                    <td>{{ row.provider }} Cloud</td>
-                                    <td>{{ row.accounts }}</td>
-                                    <td>{{ row.resources }}</td>
-                                    <td>
-                                        {% if row.monitor_url %}
-                                        <a class="agent-link" href="{{ row.monitor_url }}">Monitor</a> |
-                                        {% endif %}
-                                        <a class="agent-link" href="{{ row.register_url }}">Register</a> |
-                                        <a class="agent-link" href="{{ row.inventory_url }}">Inventory</a> |
-                                        <a class="agent-link" href="{{ row.cost_url }}">Cost</a>
-                                    </td>
-                                </tr>
-                                {% endfor %}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-
-                <div class="nav-card">
-                    <h3>Integration</h3>
-                    <div class="panel">
-                        <table style="min-width: 760px;">
-                            <thead>
-                                <tr>
-                                    <th>Integration</th>
-                                    <th>Status</th>
-                                    <th>Metric</th>
-                                    <th>Action</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {% for row in integration_rows %}
-                                <tr>
-                                    <td>{{ row.name }}</td>
-                                    <td>{{ row.status }}</td>
-                                    <td>{{ row.metric_label }}: {{ row.metric }}</td>
-                                    <td><a class="agent-link" href="{{ row.url }}">Open</a></td>
-                                </tr>
-                                {% endfor %}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-
-                <div class="nav-card">
-                    <h3>Compliance</h3>
-                    <div class="panel">
-                        <table style="min-width: 760px;">
-                            <thead>
-                                <tr>
-                                    <th>Control</th>
-                                    <th>Value</th>
-                                    <th>Status</th>
-                                    <th>Action</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {% for row in compliance_rows %}
-                                <tr>
-                                    <td>{{ row.control }}</td>
-                                    <td>{{ row.value }}</td>
-                                    <td>{{ row.status }}</td>
-                                    <td><a class="agent-link" href="{{ row.url }}">Open</a></td>
-                                </tr>
-                                {% endfor %}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
+            <div class="cloud-grid">
+              {% for row in cloud_rows %}
+              <div class="cloud-tile">
+                <div class="cloud-name"><a href="{{ row.action_url|default:'#' }}">{{ row.provider }}</a></div>
+                <div class="cloud-stats"><span>Registered</span><b>{{ row.registered_instances }}</b></div>
+                <div>{% if row.status == 'Configured' %}<span class="pill ok">{{ row.status }}</span>{% else %}<span class="pill warn">{{ row.status }}</span>{% endif %}</div>
+                <div style="font-size:10px;color:#64748b;">{{ row.cost_mode|default:'Estimated' }} Cost (INR)</div>
+                <div class="cloud-cost" title="{{ row.cost_basis|default:'Estimated monthly model' }}"><a href="{{ row.action_url|default:'#' }}">₹{{ row.cost_inr|default:0|floatformat:2 }} / month</a></div>
+                <div style="font-size:10px;color:#64748b;">Source: {{ row.estimated_cost|floatformat:2 }} {{ row.cost_currency|default:'USD' }}</div>
+              </div>
+              {% empty %}
+              <div class="cloud-tile"><div class="cloud-name">No cloud data</div></div>
+              {% endfor %}
             </div>
+          </div>
+        </section>
+
+        <div class="g3">
+          <section class="card">
+            <div class="head">4. Top 5 CPU Consuming Hosts</div>
+            <div class="body">
+              <div class="chart"><canvas id="topCpuChart"></canvas></div>
+              <div class="scroll">
+                <table>
+                  <thead><tr><th>Host</th><th>CPU %</th></tr></thead>
+                  <tbody>{% for row in top_cpu_hosts %}<tr><td><a class="link" href="{{ row.action_url|default:'#' }}">{{ row.agent_name }}</a></td><td>{{ row.host_cpu|default:0|floatformat:2 }}</td></tr>{% empty %}<tr><td colspan="2">No CPU data available.</td></tr>{% endfor %}</tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="head">5. Top 5 Memory Consuming Hosts</div>
+            <div class="body">
+              <div class="chart"><canvas id="topMemoryChart"></canvas></div>
+              <div class="scroll">
+                <table>
+                  <thead><tr><th>Host</th><th>Memory %</th></tr></thead>
+                  <tbody>{% for row in top_memory_hosts %}<tr><td><a class="link" href="{{ row.action_url|default:'#' }}">{{ row.agent_name }}</a></td><td>{{ row.host_memory|default:0|floatformat:2 }}</td></tr>{% empty %}<tr><td colspan="2">No memory data available.</td></tr>{% endfor %}</tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="head">6. Top 5 Security Concern Instances</div>
+            <div class="body">
+              <div class="chart"><canvas id="topSecurityChart"></canvas></div>
+              <div class="scroll">
+                <table>
+                  <thead><tr><th>Host</th><th>Failed Checks</th><th>Failed Security Hardening Checks</th></tr></thead>
+                  <tbody>{% for row in top_security_instances %}<tr><td><a class="link" href="{{ row.action_url|default:'#' }}">{{ row.agent_name }}</a></td><td>{{ row.risk_score }}</td><td>{{ row.reasons }}</td></tr>{% empty %}<tr><td colspan="3">No security concern instances found.</td></tr>{% endfor %}</tbody>
+                </table>
+              </div>
+            </div>
+          </section>
         </div>
+      </div>
+    </main>
+  </div>
 
-    </div>
+  <script>
+    (function(){
+      var app = document.querySelector('.app');
+      var navToggle = document.getElementById('navToggle');
+      var pref = localStorage.getItem('dashboard_nav_mode') || 'collapsed';
+      if (app && pref === 'collapsed' && window.innerWidth > 1100) {
+        app.classList.add('nav-collapsed');
+      }
+      if (navToggle && app) {
+        navToggle.addEventListener('click', function(){
+          app.classList.toggle('nav-collapsed');
+          localStorage.setItem('dashboard_nav_mode', app.classList.contains('nav-collapsed') ? 'collapsed' : 'expanded');
+        });
+      }
 
-    <script>
-        (function() {
-            var dropdown = document.getElementById('databases-dropdown');
-            var btn = document.getElementById('databases-dropdown-btn');
-            if (dropdown && btn) {
-                btn.addEventListener('click', function(e) {
-                    e.stopPropagation();
-                    dropdown.classList.toggle('open');
-                    btn.setAttribute('aria-expanded', dropdown.classList.contains('open'));
-                });
-                document.addEventListener('click', function() {
-                    dropdown.classList.remove('open');
-                    btn.setAttribute('aria-expanded', 'false');
-                });
-                dropdown.addEventListener('click', function(e) { e.stopPropagation(); });
-            }
-        })();
-        function fmt(sec) {
-            sec = Math.max(parseInt(sec || 0, 10), 0);
-            const h = String(Math.floor(sec / 3600)).padStart(2, '0');
-            const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
-            const s = String(sec % 60).padStart(2, '0');
-            return `${h}:${m}:${s}`;
-        }
-        function tickOfflineDurations() {
-            document.querySelectorAll('.offline-duration').forEach((el) => {
-                const next = (parseInt(el.dataset.offlineSeconds || '0', 10) + 1);
-                el.dataset.offlineSeconds = String(next);
-                el.textContent = fmt(next);
-            });
-        }
-        setInterval(tickOfflineDurations, 1000);
-        setInterval(() => window.location.reload(), 30000);
-        function applyTheme() {
-            const mode = localStorage.getItem('theme_mode') || 'light';
-            document.body.classList.toggle('dark', mode === 'dark');
-        }
-        function toggleTheme() {
-            const mode = localStorage.getItem('theme_mode') || 'light';
-            localStorage.setItem('theme_mode', mode === 'dark' ? 'light' : 'dark');
-            applyTheme();
-        }
-        applyTheme();
-    </script>
+      var d = {{ dashboard_charts|safe }};
+      function bar(id, labels, values, color, label, maxY){
+        var el=document.getElementById(id); if(!el) return;
+        new Chart(el,{type:'bar',data:{labels:labels,datasets:[{label:label,data:values,backgroundColor:color,borderRadius:5}]},
+          options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'bottom'}},scales:{y:{beginAtZero:true,max:maxY}}}});
+      }
+      function doughnut(id, labels, values, colors){
+        var el=document.getElementById(id); if(!el) return;
+        new Chart(el,{type:'doughnut',data:{labels:labels,datasets:[{data:values,backgroundColor:colors,borderWidth:0}]},
+          options:{responsive:true,maintainAspectRatio:false,layout:{padding:0},plugins:{legend:{position:'right',labels:{boxWidth:8,font:{size:10}}}}}});
+      }
+
+      doughnut('hostStatusChart', d.host_status.labels||[], d.host_status.values||[], ['#0f9c58','#d2473f']);
+
+      doughnut('dbTypeStatusChart', (d.db_overview_status && d.db_overview_status.labels)||[], (d.db_overview_status && d.db_overview_status.values)||[], ['#0f9c58','#d2473f']);
+
+      doughnut('cloudCostPieChart', d.cloud_cost.labels||[], d.cloud_cost.values||[], ['#f97316','#0ea5e9','#f59e0b']);
+      bar('topCpuChart', d.top_cpu.labels||[], d.top_cpu.values||[], 'rgba(36,88,214,0.85)', 'Host CPU %', 100);
+      bar('topMemoryChart', d.top_memory.labels||[], d.top_memory.values||[], 'rgba(21,155,89,0.85)', 'Host Memory %', 100);
+      bar('topSecurityChart', d.top_security.labels||[], d.top_security.values||[], 'rgba(212,71,63,0.85)', 'Failed Hardening Checks', null);
+    })();
+  </script>
 </body>
-
 </html>

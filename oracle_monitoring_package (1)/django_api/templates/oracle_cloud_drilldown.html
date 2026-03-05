@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActMon - Oracle Tenancy Drilldown</title>
+    <style>
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, sans-serif; background: #f4f7fb; color: #1f2937; }
+        .header { background: #0f4c75; color: #fff; padding: 14px 18px; display: flex; justify-content: space-between; align-items: center; }
+        .header a { color: #fff; text-decoration: none; font-weight: 700; border: 1px solid rgba(255,255,255,.4); padding: 6px 10px; border-radius: 8px; }
+        .container { max-width: 1280px; margin: 16px auto; padding: 0 12px 20px; }
+        .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 10px; }
+        .card { background: #fff; border: 1px solid #d8e2ef; border-radius: 10px; padding: 10px; }
+        .card .k { font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 700; }
+        .card .v { margin-top: 5px; font-size: 24px; color: #0f4c75; font-weight: 700; }
+        .panel { background: #fff; border: 1px solid #d8e2ef; border-radius: 10px; padding: 10px; margin-bottom: 10px; }
+        .tenancy { border-left: 4px solid #0f4c75; }
+        .meta { font-size: 12px; color: #64748b; margin-top: 3px; }
+        details { border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; margin-top: 8px; }
+        summary { cursor: pointer; font-size: 13px; font-weight: 700; padding: 8px 10px; color: #334155; }
+        .comp-content { padding: 0 10px 10px; font-size: 12px; color: #64748b; }
+    </style>
+    {% include 'shared/theme_overrides.html' %}
+</head>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
+    <div class="header">
+        <div><strong>ActMon - Oracle Tenancy Drilldown</strong></div>
+        <div>
+            <a href="{% url 'oracle_cloud_inventory' %}" style="margin-right:8px;">Full Inventory</a>
+            <a href="{% url 'dashboard' %}">Back Dashboard</a>
+        </div>
+    </div>
+    <div class="container">
+        <div class="cards">
+            <div class="card"><div class="k">Tenancies</div><div class="v">{{ counts.tenancies }}</div></div>
+            <div class="card"><div class="k">Compartments</div><div class="v">{{ counts.compartments }}</div></div>
+        </div>
+
+        {% for tenancy in tenancies %}
+        <div class="panel tenancy">
+            <h3 style="margin:0 0 4px;">Tenancy: {{ tenancy.tenancy_name }}</h3>
+            <div class="meta">
+                Account: {{ tenancy.cloud_account.account_name }} |
+                OCID: {{ tenancy.tenancy_ocid|default:"-" }} |
+                Region: {{ tenancy.home_region|default:tenancy.cloud_account.region|default:"-" }}
+            </div>
+
+            {% for comp in tenancy.compartments.all %}
+            <details>
+                <summary>Compartment: {{ comp.compartment_name }}</summary>
+                <div class="comp-content">
+                    OCID: {{ comp.compartment_ocid|default:"-" }}<br>
+                    Parent: {{ comp.parent_compartment|default:"root" }}<br>
+                    State: {{ comp.lifecycle_state|default:"ACTIVE" }}
+                </div>
+            </details>
+            {% empty %}
+            <div class="meta" style="margin-top:8px;">No compartments in this tenancy.</div>
+            {% endfor %}
+        </div>
+        {% empty %}
+        <div class="panel">No Oracle tenancies registered yet. Use <a href="{% url 'oracle_cloud_register' %}">Oracle Cloud Registration</a>.</div>
+        {% endfor %}
+    </div>
+</body>
+</html>

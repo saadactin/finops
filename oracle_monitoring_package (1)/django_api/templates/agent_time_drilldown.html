@@ -20,8 +20,10 @@
         a { color: #1d4ed8; text-decoration: none; font-weight: 600; }
         a:hover { text-decoration: underline; }
     </style>
+    {% include 'shared/theme_overrides.html' %}
 </head>
-<body>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
     <div class="header">
         <h2 style="margin:0;">Agent Time Drill-down - {{ agent_name }}</h2>
         <div style="font-size:13px;margin-top:6px;">
@@ -237,3 +239,6 @@
     </script>
 </body>
 </html>
+
+
+

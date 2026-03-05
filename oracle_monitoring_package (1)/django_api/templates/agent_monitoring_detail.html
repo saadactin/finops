@@ -305,9 +305,11 @@
             margin-bottom: 15px;
         }
     </style>
+    {% include 'shared/theme_overrides.html' %}
 </head>
 
-<body>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
     <!-- Topbar matches the Oracle top grey/blue UI -->
     <div class="header-bar">
         <h1>Host Details</h1>
@@ -662,3 +664,5 @@
 </body>
 
 </html>
+
+

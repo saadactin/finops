@@ -33,8 +33,10 @@
         th { font-size:11px; color:#5f7187; text-transform:uppercase; background:#f8fbff; }
         @media (max-width: 1050px) { .grid { grid-template-columns: 1fr; } }
     </style>
+    {% include 'shared/theme_overrides.html' %}
 </head>
-<body>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
     <div class="wrap">
         <div class="head">
             <div>
@@ -165,3 +167,6 @@
     </div>
 </body>
 </html>
+
+
+

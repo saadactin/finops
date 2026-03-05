@@ -23,8 +23,10 @@
         .ok { background:#ecfdf5; color:#166534; border:1px solid #bbf7d0; }
         .err { background:#fff1f2; color:#991b1b; border:1px solid #fecdd3; }
     </style>
+    {% include 'shared/theme_overrides.html' %}
 </head>
-<body>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
     <div class="header">
         <div><strong>ActMon - Oracle Cloud Registration</strong></div>
         <div>
@@ -249,3 +251,6 @@
     </div>
 </body>
 </html>
+
+
+

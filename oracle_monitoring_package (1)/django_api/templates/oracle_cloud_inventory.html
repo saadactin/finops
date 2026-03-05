@@ -27,8 +27,10 @@
         .type.object_storage { background:#cffafe; color:#155e75; }
         .type.other { background:#e2e8f0; color:#334155; }
     </style>
+    {% include 'shared/theme_overrides.html' %}
 </head>
-<body>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
     <div class="header">
         <div><strong>ActMon - Oracle Cloud Inventory (Tenancy / Compartments / Resources)</strong></div>
         <div>
@@ -103,3 +105,6 @@
     </div>
 </body>
 </html>
+
+
+

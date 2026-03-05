@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ agent_name }} - No Data</title>
+    <style>
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, sans-serif; background: #f4f7fb; color: #1f2937; }
+        .header { background: #0f4c75; color: #fff; padding: 14px 18px; display: flex; justify-content: space-between; align-items: center; }
+        .header a { color: #fff; text-decoration: none; font-weight: 700; border: 1px solid rgba(255,255,255,.4); padding: 6px 10px; border-radius: 8px; }
+        .container { max-width: 960px; margin: 20px auto; padding: 0 12px; }
+        .card { background: #fff; border: 1px solid #d8e2ef; border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+        .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+        select { border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px; font-size: 12px; }
+    </style>
+    {% include 'shared/theme_overrides.html' %}
+</head>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
+    <div class="header">
+        <div><strong>ActMon Oracle Dashboard - {{ agent_name }}</strong></div>
+        <div>
+            <a href="{% url 'dashboard' %}">Back</a>
+            <a href="{% url 'logout' %}" style="margin-left:8px;">Logout</a>
+        </div>
+    </div>
+    <div class="container">
+        <div class="card">
+            <div class="controls">
+                <label>Time Range</label>
+                <select onchange="window.location.href='?hours=' + this.value">
+                    {% for opt in time_options %}
+                    <option value="{{ opt }}" {% if opt == hours %}selected{% endif %}>
+                        {% if opt == 1 %}Last Hour{% elif opt == 6 %}Last 6 Hours{% elif opt == 24 %}Last 24 Hours{% elif opt == 168 %}Last 7 Days{% endif %}
+                    </option>
+                    {% endfor %}
+                </select>
+            </div>
+        </div>
+        <div class="card">
+            <strong>No metrics found for this agent in selected window.</strong>
+            <div style="margin-top:8px;color:#64748b;">Run the agent and refresh this page after 1-2 collection intervals.</div>
+            {% if error %}<div style="margin-top:8px;color:#b42318;">{{ error }}</div>{% endif %}
+        </div>
+    </div>
+</body>
+</html>

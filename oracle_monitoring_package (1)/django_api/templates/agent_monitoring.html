@@ -1,131 +1,210 @@
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ActMon - Agent Monitoring</title>
     <style>
-        /* Oracle Enterprise Manager Inspired Classic Theme */
+        @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&display=swap');
+
+        :root {
+            --bg: #f0f5fb;
+            --bg-soft: #f7fafd;
+            --card: #ffffff;
+            --text: #122033;
+            --muted: #5f7187;
+            --line: #d9e4f0;
+            --brand: #0e466f;
+            --brand-2: #117e7d;
+            --ok: #0f9f5a;
+            --bad: #d93f36;
+            --warn: #c98a09;
+            --shadow: 0 8px 20px rgba(16, 41, 69, 0.08);
+        }
+
         body {
-            font-family: Arial, sans-serif;
-            background-color: #f4f5f7;
-            color: #333;
             margin: 0;
-            padding: 0;
+            font-family: 'Space Grotesk', sans-serif;
+            background:
+                radial-gradient(circle at 8% 8%, #d9eaf9 0, transparent 35%),
+                radial-gradient(circle at 88% 20%, #d4f2ef 0, transparent 32%),
+                var(--bg);
+            color: var(--text);
             font-size: 12px;
         }
 
-        /* Top Navigation Area */
-        .header-bar {
-            background-color: #ffffff;
-            border-bottom: 1px solid #d1d4d8;
-            padding: 10px 20px 0;
-            display: flex;
-            align-items: flex-end;
-            gap: 15px;
+        body.dark {
+            --bg: #0b1220;
+            --bg-soft: #0f1a2b;
+            --card: #121d33;
+            --text: #dce8fb;
+            --muted: #98abc7;
+            --line: #243754;
+            --brand: #2a7baa;
+            --brand-2: #23b3a4;
+            --shadow: 0 12px 26px rgba(0, 0, 0, 0.35);
         }
 
-        .header-bar h1 {
+        .header {
+            background: linear-gradient(120deg, var(--brand), var(--brand-2));
+            color: #fff;
+            padding: 12px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+            box-shadow: var(--shadow);
+        }
+
+        .header h1 {
             margin: 0;
-            font-size: 16px;
-            color: #1a1a1a;
-            font-weight: normal;
-            padding-bottom: 10px;
+            font-size: 20px;
+            letter-spacing: 0.15px;
         }
 
-        .top-tabs {
-            margin-left: 15px;
+        .header .meta {
+            font-size: 11px;
+            color: rgba(238, 250, 255, 0.9);
+        }
+
+        .header-links {
             display: flex;
-            gap: 2px;
+            gap: 6px;
+            flex-wrap: wrap;
+            justify-content: flex-end;
         }
 
-        .tab-button {
-            background: #ffffff;
-            border: 1px solid #d1d4d8;
-            border-bottom: none;
-            border-radius: 3px 3px 0 0;
-            padding: 8px 15px;
-            color: #555;
-            font-size: 13px;
-            cursor: default;
+        .header a {
+            color: #fff;
+            text-decoration: none;
+            font-weight: 700;
+            border: 1px solid rgba(255, 255, 255, .45);
+            padding: 5px 8px;
+            border-radius: 7px;
+            font-size: 11px;
+            line-height: 1.1;
+            transition: all .2s ease;
         }
 
-        .tab-button.active {
-            background: #eef3f6;
-            color: #0076a8;
-            font-weight: bold;
-            border-top: 3px solid #0076a8;
+        .header a:hover {
+            background: rgba(255, 255, 255, .16);
+            transform: translateY(-1px);
+        }
+
+        .alert-badge {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 16px;
+            height: 16px;
+            margin-left: 6px;
+            padding: 0 5px;
+            border-radius: 999px;
+            background: #dc2626;
+            color: #fff;
+            font-size: 10px;
+            font-weight: 800;
+            line-height: 1;
+            vertical-align: middle;
+        }
+
+        .header .dropdown {
             position: relative;
         }
 
-        .tab-button.active::after {
-            content: '';
-            position: absolute;
-            bottom: -1px;
-            left: 0;
-            right: 0;
-            height: 1px;
-            background: #eef3f6;
-        }
-
-        .actions-right {
-            margin-left: auto;
-            padding-bottom: 10px;
-        }
-
-        .actions-right a {
-            text-decoration: none;
-            color: #0076a8;
-            border: 1px solid #0076a8;
-            padding: 4px 10px;
-            border-radius: 3px;
-            font-size: 12px;
-            background: #fff;
-            margin-left: 5px;
-        }
-
-        .actions-right a:hover {
-            background: #0076a8;
+        .header .dropdown-toggle {
+            background: transparent;
             color: #fff;
+            border: 1px solid rgba(255, 255, 255, .45);
+            padding: 5px 8px;
+            border-radius: 7px;
+            font-size: 11px;
+            line-height: 1.1;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all .2s ease;
         }
 
-        /* Main Container */
+        .header .dropdown-toggle:hover {
+            background: rgba(255, 255, 255, .16);
+            transform: translateY(-1px);
+        }
+
+        .header .dropdown-menu {
+            position: absolute;
+            right: 0;
+            top: 100%;
+            margin-top: 2px;
+            min-width: 170px;
+            background: rgba(15, 23, 42, 0.98);
+            border-radius: 10px;
+            box-shadow: 0 16px 40px rgba(15, 23, 42, 0.8);
+            padding: 6px 0;
+            display: none;
+            z-index: 100;
+        }
+
+        .header .dropdown.open .dropdown-menu {
+            display: block;
+        }
+
+        .header .dropdown-menu a {
+            display: block;
+            width: 100%;
+            border-radius: 0;
+            border: none;
+            font-weight: 500;
+            font-size: 11px;
+            text-align: left;
+            padding: 6px 12px;
+        }
+
+        .header .dropdown-menu a:hover {
+            background: rgba(148, 163, 184, 0.18);
+            transform: none;
+        }
+
         .container {
-            padding: 15px 20px;
             max-width: 1600px;
-            margin: 0 auto;
+            margin: 18px auto;
+            padding: 0 16px 24px;
         }
 
         .alert-box {
-            padding: 10px;
+            padding: 12px;
             border: 1px solid #fecaca;
+            border-radius: 10px;
             background: #fff1f2;
             color: #991b1b;
-            margin-bottom: 15px;
-            font-size: 12px;
+            margin-bottom: 14px;
+            box-shadow: var(--shadow);
         }
 
-        /* Toolbar */
         .toolbar {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            margin-bottom: 15px;
-            background: #fff;
-            padding: 8px 10px;
-            border: 1px solid #d1d4d8;
+            margin-bottom: 14px;
+            background: var(--card);
+            padding: 10px 12px;
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            box-shadow: var(--shadow);
+            gap: 12px;
+            flex-wrap: wrap;
         }
 
         .quick-nav {
             display: flex;
             gap: 10px;
+            flex-wrap: wrap;
         }
 
         .quick-nav a {
             text-decoration: none;
-            color: #0076a8;
-            font-weight: bold;
+            color: var(--brand);
+            font-weight: 700;
             font-size: 12px;
         }
 
@@ -134,77 +213,93 @@
         }
 
         .search-wrap input {
-            padding: 5px 8px;
-            border: 1px solid #ccc;
-            width: 280px;
+            padding: 8px 10px;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            width: 300px;
+            max-width: 100%;
             font-size: 12px;
+            font-family: 'Space Grotesk', sans-serif;
+            background: var(--bg-soft);
+            color: var(--text);
         }
 
-        /* Sub-Stats Bar */
         .stats-bar {
-            display: flex;
-            background: #ffffff;
-            border: 1px solid #d1d4d8;
-            margin-bottom: 15px;
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            background: var(--card);
+            border: 1px solid var(--line);
+            margin-bottom: 14px;
+            border-radius: 12px;
             padding: 10px;
-            justify-content: space-around;
+            gap: 8px;
+            box-shadow: var(--shadow);
         }
 
         .stat-item {
             text-align: center;
+            border: 1px solid var(--line);
+            background: var(--bg-soft);
+            border-radius: 10px;
+            padding: 10px 8px;
         }
 
         .stat-key {
             font-size: 11px;
-            color: #555;
+            color: var(--muted);
             text-transform: uppercase;
-            font-weight: bold;
+            font-weight: 700;
         }
 
         .stat-val {
             font-size: 20px;
             margin-top: 5px;
-            color: #1a1a1a;
+            color: var(--text);
+            font-weight: 700;
         }
 
         .c-green {
-            color: #36b37e;
+            color: var(--ok);
         }
 
         .c-red {
-            color: #de350b;
+            color: var(--bad);
         }
 
         .c-yellow {
-            color: #ff991f;
+            color: var(--warn);
         }
 
-        /* General Panel */
         .em-panel {
-            background: #ffffff;
-            border: 1px solid #cfcfcf;
-            margin-bottom: 15px;
+            background: var(--card);
+            border: 1px solid var(--line);
+            margin-bottom: 14px;
             display: flex;
             flex-direction: column;
+            border-radius: 12px;
+            box-shadow: var(--shadow);
+            overflow: hidden;
         }
 
         .em-panel-title {
-            background: #ffffff;
-            border-bottom: 1px solid #efefef;
-            padding: 8px 10px;
-            font-size: 11px;
-            font-weight: bold;
-            color: #333;
+            background: linear-gradient(120deg, rgba(14, 70, 111, 0.08), rgba(17, 126, 125, 0.06));
+            border-bottom: 1px solid var(--line);
+            padding: 10px 12px;
+            font-size: 12px;
+            font-weight: 700;
+            color: var(--text);
             display: flex;
             justify-content: space-between;
             align-items: center;
             text-transform: uppercase;
+            gap: 8px;
+            flex-wrap: wrap;
         }
 
         .em-panel-sub {
             font-size: 10px;
-            color: #777;
-            font-weight: normal;
+            color: var(--muted);
+            font-weight: 500;
             text-transform: none;
         }
 
@@ -213,24 +308,26 @@
             flex: 1;
         }
 
-        /* Special flexbox for the 3 visual charts */
         .chart-grid {
             display: flex;
             justify-content: space-between;
-            gap: 20px;
+            gap: 14px;
+            flex-wrap: wrap;
         }
 
         .chart-card {
             flex: 1;
+            min-width: 260px;
             padding: 10px;
-            background: #fdfdfd;
-            border: 1px solid #e1e1e1;
+            background: var(--bg-soft);
+            border: 1px solid var(--line);
+            border-radius: 10px;
         }
 
         .chart-card-title {
             font-size: 11px;
-            font-weight: bold;
-            color: #007bb6;
+            font-weight: 700;
+            color: var(--brand);
             margin-bottom: 10px;
             text-transform: uppercase;
         }
@@ -245,7 +342,7 @@
             width: 90px;
             height: 90px;
             border-radius: 50%;
-            border: 1px solid #ccc;
+            border: 1px solid var(--line);
         }
 
         .legend {
@@ -264,15 +361,15 @@
         }
 
         .bg-ok {
-            background: #36b37e;
+            background: var(--ok);
         }
 
         .bg-bad {
-            background: #de350b;
+            background: var(--bad);
         }
 
         .bg-warn {
-            background: #ff991f;
+            background: var(--warn);
         }
 
         .bg-unk {
@@ -299,11 +396,13 @@
             height: 10px;
             background: #e0e0e0;
             margin-right: 5px;
+            border-radius: 999px;
+            overflow: hidden;
         }
 
         .bar-fill {
             height: 100%;
-            background: #007bb6;
+            background: var(--brand);
         }
 
         .bar-val {
@@ -311,70 +410,73 @@
             text-align: right;
         }
 
-        /* Oracle-like Tables */
         table.em-table {
             width: 100%;
             border-collapse: collapse;
         }
 
         table.em-table th {
-            color: #007bb6;
-            background-color: #fdfdfd;
-            border-top: 1px solid #d1d4d8;
-            border-bottom: 2px solid #007bb6;
-            padding: 6px 8px;
+            color: var(--brand);
+            background-color: var(--bg-soft);
+            border-top: 1px solid var(--line);
+            border-bottom: 2px solid var(--brand);
+            padding: 8px;
             text-align: left;
             font-size: 11px;
             text-transform: uppercase;
-            font-weight: bold;
+            font-weight: 700;
             white-space: nowrap;
         }
 
         table.em-table td {
-            padding: 6px 8px;
-            border-bottom: 1px solid #ebebeb;
-            color: #333;
+            padding: 8px;
+            border-bottom: 1px solid var(--line);
+            color: var(--text);
             font-size: 12px;
         }
 
         table.em-table tr:hover {
-            background-color: #f4fafe;
+            background-color: rgba(17, 126, 125, 0.06);
         }
 
         .alert-btn {
-            background: #fff;
-            border: 1px solid #ccc;
-            padding: 4px 10px;
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            padding: 5px 10px;
             font-size: 11px;
             cursor: pointer;
             margin-right: 5px;
+            color: var(--text);
+            font-family: 'Space Grotesk', sans-serif;
         }
 
         .alert-btn.active {
-            font-weight: bold;
-            border: 1px solid #0076a8;
-            background: #eef3f6;
-            color: #0076a8;
+            font-weight: 700;
+            border: 1px solid var(--brand);
+            background: rgba(14, 70, 111, 0.1);
+            color: var(--brand);
         }
 
         .status-txt.online {
-            color: #36b37e;
-            font-weight: bold;
+            color: var(--ok);
+            font-weight: 700;
         }
 
         .status-txt.offline {
-            color: #de350b;
-            font-weight: bold;
+            color: var(--bad);
+            font-weight: 700;
         }
 
         .status-txt.unknown {
-            color: #ff991f;
-            font-weight: bold;
+            color: var(--warn);
+            font-weight: 700;
         }
 
         a.em-link {
-            color: #007bb6;
+            color: var(--brand);
             text-decoration: none;
+            font-weight: 700;
         }
 
         a.em-link:hover {
@@ -383,34 +485,74 @@
 
         .pill {
             font-size: 10px;
-            font-weight: bold;
+            font-weight: 700;
             padding: 2px 6px;
             text-transform: uppercase;
+            border-radius: 999px;
         }
 
         .pill.critical {
             background: #fbeae5;
-            color: #de350b;
-            border: 1px solid #de350b;
+            color: var(--bad);
+            border: 1px solid var(--bad);
         }
 
         .pill.warning {
             background: #fff4e5;
-            color: #ff991f;
-            border: 1px solid #ff991f;
+            color: var(--warn);
+            border: 1px solid var(--warn);
+        }
+
+        @media (max-width: 768px) {
+            .header {
+                padding: 10px 12px;
+            }
+
+            .header h1 {
+                font-size: 18px;
+            }
+
+            .container {
+                padding: 0 10px 16px;
+            }
         }
     </style>
+    {% include 'shared/theme_overrides.html' %}
 </head>
-
-<body>
-    <div class="header-bar">
-        <h1>ActMon - Agent Monitoring</h1>
-        <div class="top-tabs">
-            <div class="tab-button active">Fleet Overview</div>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
+    <div class="header">
+        <div>
+            <h1>ActMon - Agent Monitoring</h1>
+            <div class="meta">Auto-refresh every 30 seconds | Logged in as {{ user_display_name }}</div>
         </div>
-        <div class="actions-right">
-            <a href="{% url 'dashboard' %}">Back to Dashboard</a>
-            <a href="{% url 'agent_monitoring' %}">Refresh</a>
+        <div class="header-links">
+            <a href="/monitor/ml/dashboard/" style="margin-right:8px;">ML Predictions</a>
+            <a href="/monitor/infra/register-target/" style="margin-right:8px;">Infra Register</a>
+            <a href="{% url 'agent_monitoring' %}" style="margin-right:8px;">
+                Agent Monitoring
+                {% if agent_monitoring_critical_count > 0 %}
+                <span class="alert-badge">{{ agent_monitoring_critical_count }}</span>
+                {% endif %}
+            </a>
+            <div class="dropdown" id="databases-dropdown" style="margin-right:8px;">
+                <button type="button" class="dropdown-toggle" id="databases-dropdown-btn" aria-expanded="false" aria-haspopup="true">Databases</button>
+                <div class="dropdown-menu">
+                    <a href="{% url 'sqlserver_dashboard' %}">SQL Server Dashboard</a>
+                    <a href="{% url 'mongo_dashboard' %}">Mongo Dashboard</a>
+                    <a href="{% url 'postgres_dashboard' %}">Postgres Dashboard</a>
+                    <a href="{% url 'clickhouse_dashboard' %}">ClickHouse Dashboard</a>
+                    <a href="{% url 'mysql_dashboard' %}">MySQL Dashboard</a>
+                    <a href="{% url 'oracle_dashboard' %}">Oracle Dashboard</a>
+                </div>
+            </div>
+            <a href="{% url 'dashboard' %}" style="margin-right:8px;">Back to Dashboard</a>
+            <a href="{% url 'agent_monitoring' %}" style="margin-right:8px;">Refresh</a>
+            {% if can_manage_users %}
+            <a href="{% url 'user_management' %}" style="margin-right:8px;">User Management</a>
+            {% endif %}
+            <a href="#" onclick="toggleTheme();return false;" style="margin-right:8px;">Theme</a>
+            <a href="{% url 'logout' %}">Logout</a>
         </div>
     </div>
 
@@ -500,8 +642,7 @@
                         <div class="legend">
                             <div class="legend-item"><span class="dot bg-ok"></span> Online: {{ online_count }}</div>
                             <div class="legend-item"><span class="dot bg-bad"></span> Offline: {{ offline_count }}</div>
-                            <div class="legend-item"><span class="dot bg-unk"></span> Unknown: {{ status_chart.unknown
-                                }}</div>
+                            <div class="legend-item"><span class="dot bg-unk"></span> Unknown: {{ status_chart.unknown }}</div>
                         </div>
                     </div>
                 </div>
@@ -513,10 +654,8 @@
                             style="background: conic-gradient(#de350b 0deg {{ critical_deg }}deg, #ff991f {{ critical_deg }}deg {{ critical_deg|add:warning_deg }}deg, #36b37e {{ critical_deg|add:warning_deg }}deg 360deg);">
                         </div>
                         <div class="legend">
-                            <div class="legend-item"><span class="dot bg-bad"></span> Critical: {{ critical_count }}
-                            </div>
-                            <div class="legend-item"><span class="dot bg-warn"></span> Warning: {{ warning_count }}
-                            </div>
+                            <div class="legend-item"><span class="dot bg-bad"></span> Critical: {{ critical_count }}</div>
+                            <div class="legend-item"><span class="dot bg-warn"></span> Warning: {{ warning_count }}</div>
                             <div class="legend-item"><span class="dot bg-ok"></span> Healthy: {{ healthy_count }}</div>
                         </div>
                     </div>
@@ -546,17 +685,13 @@
         <div id="alerts" class="em-panel">
             <div class="em-panel-title">
                 Alert Tracker
-                <span class="em-panel-sub">Source: {{ api_base_url }}/api/metrics/agents/live | Refreshed: {{
-                    last_refresh }}</span>
+                <span class="em-panel-sub">Source: {{ api_base_url }}/api/metrics/agents/live | Refreshed: {{ last_refresh }}</span>
             </div>
             <div class="em-panel-content" style="padding-top:0;">
                 <div style="padding: 10px 0;">
-                    <button type="button" class="alert-btn active" data-filter="all">All ({{ alerts_all|length
-                        }})</button>
-                    <button type="button" class="alert-btn" data-filter="critical">Critical ({{ critical_alerts|length
-                        }})</button>
-                    <button type="button" class="alert-btn" data-filter="warning">Warning ({{ warning_alerts|length
-                        }})</button>
+                    <button type="button" class="alert-btn active" data-filter="all">All ({{ alerts_all|length }})</button>
+                    <button type="button" class="alert-btn" data-filter="critical">Critical ({{ critical_alerts|length }})</button>
+                    <button type="button" class="alert-btn" data-filter="warning">Warning ({{ warning_alerts|length }})</button>
                 </div>
 
                 <table class="em-table" id="alertGrid">
@@ -578,8 +713,7 @@
                         </tr>
                         {% empty %}
                         <tr>
-                            <td colspan="4" style="text-align:center; color:#777;">No critical or warning alerts from
-                                live telemetry.</td>
+                            <td colspan="4" style="text-align:center; color:#777;">No critical or warning alerts from live telemetry.</td>
                         </tr>
                         {% endfor %}
                     </tbody>
@@ -589,7 +723,7 @@
 
         <div id="patch-alerts" class="em-panel">
             <div class="em-panel-title">
-                Patch & Hardening Alerts
+                Patch and Hardening Alerts
                 <span class="em-panel-sub">Failed hardening checks from critical hosts</span>
             </div>
             <div class="em-panel-content" style="padding:0;">
@@ -612,8 +746,7 @@
                         </tr>
                         {% empty %}
                         <tr>
-                            <td colspan="4" style="text-align:center; color:#777;">No failed hardening checks found for
-                                current critical candidates.</td>
+                            <td colspan="4" style="text-align:center; color:#777;">No failed hardening checks found for current critical candidates.</td>
                         </tr>
                         {% endfor %}
                     </tbody>
@@ -631,7 +764,7 @@
                     <thead>
                         <tr>
                             <th>Hostname</th>
-                            <th>IP Adddress</th>
+                            <th>IP Address</th>
                             <th>Operating System</th>
                             <th>Status</th>
                             <th>Action</th>
@@ -639,8 +772,7 @@
                     </thead>
                     <tbody id="agentTableBody">
                         {% for row in agents %}
-                        <tr
-                            data-search="{{ row.hostname|lower }} {{ row.ip|lower }} {{ row.os|lower }} {{ row.status|lower }}">
+                        <tr data-search="{{ row.hostname|lower }} {{ row.ip|lower }} {{ row.os|lower }} {{ row.status|lower }}">
                             <td><a class="em-link" href="{{ row.action_url }}">{{ row.hostname }}</a></td>
                             <td>{{ row.ip }}</td>
                             <td>{{ row.os }}</td>
@@ -660,36 +792,65 @@
 
     <script>
         (function () {
-            // Search Filtering
-            const input = document.getElementById("agentSearch");
-            const body = document.getElementById("agentTableBody");
+            var dropdown = document.getElementById('databases-dropdown');
+            var btn = document.getElementById('databases-dropdown-btn');
+            if (dropdown && btn) {
+                btn.addEventListener('click', function(e) {
+                    e.stopPropagation();
+                    dropdown.classList.toggle('open');
+                    btn.setAttribute('aria-expanded', dropdown.classList.contains('open'));
+                });
+                document.addEventListener('click', function() {
+                    dropdown.classList.remove('open');
+                    btn.setAttribute('aria-expanded', 'false');
+                });
+                dropdown.addEventListener('click', function(e) { e.stopPropagation(); });
+            }
+
+            var input = document.getElementById("agentSearch");
+            var body = document.getElementById("agentTableBody");
             if (input && body) {
                 input.addEventListener("input", function () {
-                    const q = (input.value || "").trim().toLowerCase();
-                    const rows = body.querySelectorAll("tr[data-search]");
-                    rows.forEach((row) => {
-                        const text = row.getAttribute("data-search") || "";
+                    var q = (input.value || "").trim().toLowerCase();
+                    var rows = body.querySelectorAll("tr[data-search]");
+                    rows.forEach(function (row) {
+                        var text = row.getAttribute("data-search") || "";
                         row.style.display = text.includes(q) ? "" : "none";
                     });
                 });
             }
 
-            // Alert Toggling
-            const alertButtons = document.querySelectorAll(".alert-btn");
-            const alertRows = document.querySelectorAll("#alertGrid tbody tr[data-alert-severity]");
-            alertButtons.forEach((btn) => {
-                btn.addEventListener("click", function () {
-                    alertButtons.forEach((b) => b.classList.remove("active"));
-                    btn.classList.add("active");
-                    const mode = btn.getAttribute("data-filter");
-                    alertRows.forEach((row) => {
-                        const sev = row.getAttribute("data-alert-severity");
+            var alertButtons = document.querySelectorAll(".alert-btn");
+            var alertRows = document.querySelectorAll("#alertGrid tbody tr[data-alert-severity]");
+            alertButtons.forEach(function (btnEl) {
+                btnEl.addEventListener("click", function () {
+                    alertButtons.forEach(function (b) { b.classList.remove("active"); });
+                    btnEl.classList.add("active");
+                    var mode = btnEl.getAttribute("data-filter");
+                    alertRows.forEach(function (row) {
+                        var sev = row.getAttribute("data-alert-severity");
                         row.style.display = (mode === "all" || sev === mode) ? "" : "none";
                     });
                 });
             });
         })();
+
+        function applyTheme() {
+            var mode = localStorage.getItem('theme_mode') || 'light';
+            document.body.classList.toggle('dark', mode === 'dark');
+        }
+
+        function toggleTheme() {
+            var mode = localStorage.getItem('theme_mode') || 'light';
+            localStorage.setItem('theme_mode', mode === 'dark' ? 'light' : 'dark');
+            applyTheme();
+        }
+
+        applyTheme();
+        setInterval(function () { window.location.reload(); }, 30000);
     </script>
 </body>
-
 </html>
+
+
+

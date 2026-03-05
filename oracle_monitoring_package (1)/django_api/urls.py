@@ -8,7 +8,7 @@ from .views import (
     root_cause_detail, sql_detail, agent_time_drilldown, notifications_view, status_breakdown,
     export_agent_csv, export_agent_pdf, generate_rca_report,sqlserver_dashboard, sqlserver_agent_detail,
     azure_cloud_register, azure_cloud_inventory, azure_cloud_cost_dashboard,
-    oracle_cloud_register, oracle_cloud_inventory, cloud_provider_placeholder, oracle_cloud_cost_dashboard,
+    oracle_cloud_register, oracle_cloud_inventory, oracle_cloud_drilldown, cloud_provider_placeholder, oracle_cloud_cost_dashboard,
     aws_cloud_register, aws_cloud_inventory, aws_cloud_cost_dashboard, infra_target_register, infra_instance_detail,
     infra_instances_overview, infra_toggle_monitoring, user_management, agent_monitoring, agent_monitoring_detail
 )
@@ -16,6 +16,8 @@ from .views import (
 urlpatterns = [
     path('', login_view, name='login'),
     path('dashboard/', dashboard, name='dashboard'),
+    path('databases/register/', views.database_register, name='database_register'),
+    path('databases/', views.databases_overview, name='databases_overview'),
     path('agent-monitoring/', agent_monitoring, name='agent_monitoring'),
     path('agent-monitoring/<str:hostname>/', agent_monitoring_detail, name='agent_monitoring_detail'),
     path('user-management/', user_management, name='user_management'),
@@ -48,6 +50,7 @@ urlpatterns = [
     path('sqlserver/agent/<str:agent_name>/', sqlserver_agent_detail, name='sqlserver_agent_detail'),
     path('cloud/oracle/register/', oracle_cloud_register, name='oracle_cloud_register'),
     path('cloud/oracle/', oracle_cloud_inventory, name='oracle_cloud_inventory'),
+    path('cloud/oracle/drilldown/', oracle_cloud_drilldown, name='oracle_cloud_drilldown'),
     path('cloud/oracle/cost/', oracle_cloud_cost_dashboard, name='oracle_cloud_cost_dashboard'),
     path('cloud/azure/register/', azure_cloud_register, name='azure_cloud_register'),
     path('cloud/azure/', azure_cloud_inventory, name='azure_cloud_inventory'),

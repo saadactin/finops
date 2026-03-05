@@ -315,9 +315,11 @@
         @media (max-width: 900px) { .metrics-grid { grid-template-columns: 1fr; } }
     </style>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    {% include 'shared/theme_overrides.html' %}
 </head>
 
-<body>
+<body class="with-global-nav">
+    {% include 'shared/top_nav.html' %}
     <div class="header">
         <div>
             <h1>ActMon - MongoDB Connect</h1>
@@ -1006,3 +1008,5 @@
 </body>
 
 </html>
+
+
