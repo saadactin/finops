@@ -4169,6 +4169,7 @@ def agent_monitoring_detail(request, hostname):
     login_url = f"{api_base_url}/api/auth/login"
     encoded_host = quote(str(hostname), safe="")
     detail_url = f"{api_base_url}/api/agents/{encoded_host}"
+    live_url = f"{api_base_url}/api/metrics/agents/live"
     history_url = f"{api_base_url}/api/metrics/agents/{encoded_host}/history?hours=1"
     inventory_url = f"{api_base_url}/device-inventory/{encoded_host}"
 
@@ -4202,6 +4203,25 @@ def agent_monitoring_detail(request, hostname):
         return render(request, "agent_monitoring_detail.html", context)
 
     headers = {"Authorization": f"Bearer {token}"}
+    live_status = ""
+    try:
+        live_resp = requests.get(live_url, headers=headers, timeout=timeout_sec, verify=verify_arg)
+        if live_resp.status_code < 400:
+            live_payload = live_resp.json()
+            if isinstance(live_payload, list):
+                wanted = str(hostname or "").strip().lower()
+                for item in live_payload:
+                    if not isinstance(item, dict):
+                        continue
+                    candidates = [
+                        str(item.get("hostname") or "").strip().lower(),
+                        str(item.get("agent_name") or "").strip().lower(),
+                    ]
+                    if wanted and wanted in candidates:
+                        live_status = str(item.get("status") or "").strip().lower()
+                        break
+    except Exception:
+        live_status = ""
     try:
         detail_resp = requests.get(detail_url, headers=headers, timeout=timeout_sec, verify=verify_arg)
     except Exception as ex:
@@ -4288,8 +4308,9 @@ def agent_monitoring_detail(request, hostname):
     merged_ip = inventory_payload.get("ip") or detail_payload.get("ip", "-")
     merged_os = inventory_payload.get("os") or detail_payload.get("os", "-")
     merged_status = str(
-        inventory_payload.get("status")
-        or detail_payload.get("status", "unknown")
+        live_status
+        or detail_payload.get("status")
+        or inventory_payload.get("status")
         or "unknown"
     ).lower()
     merged_cpu = inventory_payload.get("cpu", detail_payload.get("cpu", "-"))
